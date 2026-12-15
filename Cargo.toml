@@ -1,0 +1,31 @@
+[package]
+name = "moonvault"
+version = "3.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+async-channel = "2.5"
+command-group = "5.0"
+directories = "6"
+fs2 = "0.4"
+gpui = "=0.2.2"
+image = { version = "0.25", default-features = false }
+open = "5"
+os_pipe = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shlex = "1.3"
+tempfile = "3"
+time = "0.3"
+tokio = { version = "1", features = ["rt", "sync"] }
+unicode-segmentation = "1"
+url = "2"
+reqwest = { package = "zed-reqwest", version = "=0.12.15-zed", default-features = false }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"

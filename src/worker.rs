@@ -1,0 +1,778 @@
+use std::{
+    collections::VecDeque,
+    env, fs,
+    io::{self, BufRead, BufReader},
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use async_channel::Sender;
+use command_group::{CommandGroup, GroupChild};
+use serde::Deserialize;
+use url::Url;
+
+use crate::store::{AUDIO_FORMATS, Job, Settings, VIDEO_FORMATS};
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const JS_RUNTIMES: &[(&str, &str)] = &[("deno", "deno"), ("node", "node"), ("quickjs", "qjs")];
+
+#[derive(Default, Deserialize)]
+pub struct Media {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub uploader: Option<String>,
+    pub duration: Option<f64>,
+    pub thumbnail: Option<String>,
+    #[serde(default)]
+    pub formats: Vec<Format>,
+}
+
+#[derive(Deserialize)]
+pub struct Format {
+    pub height: Option<u32>,
+    pub vcodec: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Entry {
+    pub title: String,
+    pub url: Option<String>,
+    pub webpage_url: Option<String>,
+    pub duration: Option<f64>,
+    pub thumbnail: Option<String>,
+}
+
+pub enum Analysis {
+    Media(Media),
+    Playlist(Vec<Entry>),
+}
+
+#[derive(Clone, Default)]
+pub struct Control(Arc<Process>);
+
+#[derive(Default)]
+struct Process {
+    cancelled: AtomicBool,
+    child: Mutex<Option<GroupChild>>,
+}
+
+impl Control {
+    pub fn cancel(&self) {
+        self.0.cancelled.store(true, Ordering::Release);
+        if let Some(child) = self.0.child.lock().expect("child lock").as_mut() {
+            let _ = child.kill();
+        }
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.0.cancelled.load(Ordering::Acquire)
+    }
+
+    fn run(&self, mut command: Command, mut line: impl FnMut(&str)) -> Result<(), String> {
+        let (reader, writer) = os_pipe::pipe().map_err(|e| e.to_string())?;
+        command
+            .stdout(writer.try_clone().map_err(|e| e.to_string())?)
+            .stderr(writer);
+        {
+            let mut child = self.0.child.lock().expect("child lock");
+            if self.cancelled() {
+                return Err("Cancelado".into());
+            }
+            let mut group = command.group();
+            // The group builder replaces Command's creation flags when it spawns on Windows.
+            #[cfg(windows)]
+            group.creation_flags(CREATE_NO_WINDOW).kill_on_drop(true);
+            *child = Some(group.spawn().map_err(|e| {
+                if e.kind() == io::ErrorKind::NotFound {
+                    format!(
+                        "{} não encontrado. Confira o PATH ou a pasta bin.",
+                        command.get_program().to_string_lossy()
+                    )
+                } else {
+                    e.to_string()
+                }
+            })?);
+        }
+        drop(command);
+
+        let mut reader = BufReader::new(reader);
+        let mut bytes = Vec::new();
+        let mut last_error = String::new();
+        loop {
+            bytes.clear();
+            match reader.read_until(b'\n', &mut bytes) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let text = String::from_utf8_lossy(&bytes);
+                    let text = text.trim_end();
+                    if text.starts_with("ERROR:") {
+                        last_error = text.chars().take(1200).collect();
+                    }
+                    line(text);
+                }
+                Err(e) => {
+                    self.cancel();
+                    last_error = e.to_string();
+                    break;
+                }
+            }
+        }
+        let mut child = self
+            .0
+            .child
+            .lock()
+            .expect("child lock")
+            .take()
+            .expect("spawned process");
+        let status = child.wait().map_err(|e| e.to_string())?;
+        if self.cancelled() {
+            Err("Cancelado".into())
+        } else if status.success() {
+            Ok(())
+        } else if last_error.is_empty() {
+            Err(format!("O processo terminou com {status}."))
+        } else {
+            Err(last_error)
+        }
+    }
+}
+
+pub fn web_url(value: &str) -> Option<Url> {
+    Url::parse(value.trim())
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some())
+}
+
+pub fn binary(name: &str) -> PathBuf {
+    let filename = format!("{name}{}", env::consts::EXE_SUFFIX);
+    if let Ok(exe) = env::current_exe() {
+        let root = exe.parent().expect("executable directory");
+        let candidates = [
+            root.join("bin").join(&filename),
+            root.join("resources").join("bin").join(&filename),
+            root.join(&filename),
+        ];
+        if let Some(path) = candidates.into_iter().find(|path| path.is_file()) {
+            return path;
+        }
+    }
+    if let Ok(root) = env::current_dir() {
+        let path = root.join("bin").join(&filename);
+        if path.is_file() {
+            return path;
+        }
+    }
+    if let Some(path) = env::var_os("PATH") {
+        if let Some(found) = env::split_paths(&path)
+            .map(|dir| dir.join(&filename))
+            .find(|p| p.is_file())
+        {
+            return found;
+        }
+    }
+    PathBuf::from(filename)
+}
+
+fn command(name: &str) -> Command {
+    let mut command = Command::new(binary(name));
+    command.stdin(Stdio::null()).env("PYTHONUTF8", "1");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+fn ytdlp(url: &str, settings: &Settings, job: Option<&Job>) -> Command {
+    let mut cmd = command("yt-dlp");
+    cmd.args([
+        "--ignore-config",
+        "--encoding",
+        "utf-8",
+        "--socket-timeout",
+        "30",
+    ]);
+    if is_youtube(url) {
+        for (runtime, path) in javascript_runtimes() {
+            cmd.arg("--js-runtimes")
+                .arg(format!("{runtime}:{}", path.display()));
+        }
+    }
+    let file = job
+        .filter(|job| !job.cookies_file.as_os_str().is_empty())
+        .map_or(&settings.cookies_file, |job| &job.cookies_file);
+    let browser = job
+        .filter(|job| !job.cookies_from_browser.is_empty())
+        .map_or(&settings.cookies_from_browser, |job| {
+            &job.cookies_from_browser
+        });
+    if !file.as_os_str().is_empty() {
+        cmd.arg("--cookies").arg(file);
+    } else if !browser.is_empty() {
+        cmd.args(["--cookies-from-browser", browser]);
+    }
+    cmd
+}
+
+pub fn javascript_runtimes() -> impl Iterator<Item = (&'static str, PathBuf)> {
+    JS_RUNTIMES.iter().filter_map(|&(runtime, executable)| {
+        let path = binary(executable);
+        path.is_absolute().then_some((runtime, path))
+    })
+}
+
+fn is_youtube(link: &str) -> bool {
+    web_url(link).is_some_and(|url| {
+        url.host_str().is_some_and(|host| {
+            host == "youtube.com" || host.ends_with(".youtube.com") || host == "youtu.be"
+        })
+    })
+}
+
+pub fn youtube_thumbnail(link: &str) -> Option<String> {
+    if !is_youtube(link) {
+        return None;
+    }
+    let url = web_url(link)?;
+    let mut segments = url.path_segments()?;
+    let head = segments.next()?;
+    let id = if url.host_str() == Some("youtu.be") {
+        head.to_owned()
+    } else if matches!(head, "shorts" | "embed" | "live") {
+        segments.next()?.to_owned()
+    } else {
+        url.query_pairs()
+            .find(|(key, _)| key == "v")?
+            .1
+            .into_owned()
+    };
+    if id.len() != 11
+        || !id
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_'))
+    {
+        return None;
+    }
+    Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))
+}
+
+pub fn analyze(
+    url: &str,
+    playlist: bool,
+    settings: &Settings,
+    control: &Control,
+) -> Result<Analysis, String> {
+    let mut cmd = ytdlp(url, settings, None);
+    // Extraction should still succeed when the default download selector finds no match.
+    cmd.args(["--dump-json", "--no-warnings", "--ignore-no-formats-error"]);
+    if playlist {
+        cmd.args(["--flat-playlist", "--yes-playlist"]);
+    } else {
+        cmd.arg("--no-playlist");
+    }
+    cmd.args(["--", url]);
+    let mut media = None;
+    let mut entries = Vec::new();
+    let result = control.run(cmd, |line| {
+        if !line.starts_with('{') {
+            return;
+        }
+        if playlist {
+            if let Ok(entry) = serde_json::from_str::<Entry>(line) {
+                if entry.link().is_some() {
+                    entries.push(entry);
+                }
+            }
+        } else if media.is_none() {
+            media = serde_json::from_str(line).ok();
+        }
+    });
+    if playlist && !entries.is_empty() && !control.cancelled() {
+        return Ok(Analysis::Playlist(entries));
+    }
+    result?;
+    media
+        .map(Analysis::Media)
+        .ok_or_else(|| "Nenhuma mídia encontrada neste link.".into())
+}
+
+impl Entry {
+    pub fn link(&self) -> Option<&str> {
+        self.webpage_url
+            .as_deref()
+            .filter(|url| web_url(url).is_some())
+            .or_else(|| self.url.as_deref().filter(|url| web_url(url).is_some()))
+    }
+}
+
+pub enum Progress {
+    Download {
+        percent: f32,
+        speed: String,
+        eta: String,
+    },
+    Processing,
+    Thumbnail(String),
+    Log(Vec<String>),
+}
+
+const FILE_PREFIX: &str = "MOONVAULT_FILE\t";
+const PROGRESS_PREFIX: &str = "MOONVAULT_PROGRESS\t";
+const THUMBNAIL_PREFIX: &str = "MOONVAULT_THUMBNAIL\t";
+
+pub fn download(
+    job: &Job,
+    settings: &Settings,
+    control: &Control,
+    tx: &Sender<Progress>,
+) -> Result<PathBuf, String> {
+    if web_url(&job.url).is_none() {
+        return Err("Use um link HTTP ou HTTPS válido.".into());
+    }
+    let output = job.destination(settings);
+    fs::create_dir_all(output).map_err(|e| format!("Pasta de destino: {e}"))?;
+    let output = std::path::absolute(output).map_err(|e| e.to_string())?;
+    let mut cmd = ytdlp(&job.url, settings, Some(job));
+    cmd.args(["--no-playlist", "--newline", "--progress", "--progress-delta", "0.5",
+        "--progress-template", "download:MOONVAULT_PROGRESS\t%(progress._percent_str)s\t%(progress._speed_str)s\t%(progress._eta_str)s",
+        "--print", "before_dl:MOONVAULT_THUMBNAIL\t%(thumbnail)j",
+        "--print", "before_dl:Formato selecionado: %(format_id)s",
+        "--print", "after_move:MOONVAULT_FILE\t%(filepath)j", "--no-simulate", "--no-quiet",
+        "--continue", "--windows-filenames",
+        "--postprocessor-args", "ffmpeg_o:-threads 2",
+        "--downloader-args", "ffmpeg_o:-threads 2"]);
+    let ffmpeg = binary("ffmpeg");
+    if ffmpeg.is_absolute() {
+        cmd.arg("--ffmpeg-location").arg(ffmpeg);
+    }
+    cmd.arg("-P")
+        .arg(output)
+        .arg("-o")
+        .arg(output_name(&job.custom_filename));
+    if job.no_overwrites {
+        cmd.arg("--no-overwrites");
+    } else {
+        cmd.arg("--force-overwrites");
+    }
+
+    if job.is_audio_only {
+        let format = supported(&job.audio_format, AUDIO_FORMATS);
+        cmd.args([
+            "-f",
+            "ba/b/best*[acodec!=?none]",
+            "-x",
+            "--audio-format",
+            format,
+            "--audio-quality",
+            "0",
+        ]);
+    } else {
+        let format = supported(&job.video_format, VIDEO_FORMATS);
+        let selector = video_selector(&job.format_id, job.max_height);
+        let merge = match format {
+            "mp4" | "mov" => "mp4/mkv",
+            "webm" => "webm/mkv",
+            _ => "mkv",
+        };
+        cmd.args([
+            "-f",
+            &selector,
+            "--merge-output-format",
+            merge,
+            if format == "mkv" {
+                "--remux-video"
+            } else {
+                "--recode-video"
+            },
+            format,
+        ]);
+        match format {
+            "mp4" | "mov" => cmd.args(["-S", "res,vext:mp4,aext:m4a"]),
+            "webm" => cmd.args(["-S", "res,vext:webm,aext:webm"]),
+            _ => &mut cmd,
+        };
+    }
+    if job.embed_chapters {
+        cmd.arg("--embed-chapters");
+    }
+    if job.embed_subs || job.adv_dl_subs {
+        let langs = if job.adv_dl_subs && !job.adv_subs_langs.is_empty() {
+            job.adv_subs_langs.clone()
+        } else if job.sub_langs.is_empty() {
+            "pt.*,en.*".into()
+        } else {
+            job.sub_langs.join(",")
+        };
+        cmd.args(["--write-subs", "--sub-langs", &langs]);
+        if !job.is_audio_only {
+            cmd.arg("--embed-subs");
+        }
+    }
+    if job.save_thumbnail {
+        cmd.args(["--write-thumbnail", "--convert-thumbnails", "jpg"]);
+        let can_embed = if job.is_audio_only {
+            matches!(job.audio_format.as_str(), "mp3" | "m4a" | "opus" | "flac")
+        } else {
+            matches!(job.video_format.as_str(), "mp4" | "mkv")
+        };
+        if can_embed {
+            cmd.arg("--embed-thumbnail");
+        }
+    }
+    if job.save_description {
+        cmd.arg("--write-description");
+    }
+    if let Some(section) = section(&job.start_timestamp, &job.end_timestamp)? {
+        cmd.args(["--download-sections", &section]);
+        if !job.fast_trim {
+            cmd.arg("--force-keyframes-at-cuts");
+        }
+    }
+    cmd.args(
+        job.extra_args
+            .iter()
+            .filter(|arg| !arg.is_empty() && *arg != "--" && web_url(arg).is_none()),
+    );
+    cmd.args(["--", &job.url]);
+
+    let mut file = None;
+    let mut pending = VecDeque::with_capacity(12);
+    let mut last_log = Instant::now();
+    let mut reported_percent = -10.;
+    let result = control.run(cmd, |line| {
+        if let Some(path) = line.strip_prefix(FILE_PREFIX) {
+            file = serde_json::from_str::<PathBuf>(path).ok();
+        } else if let Some(value) = line.strip_prefix(THUMBNAIL_PREFIX) {
+            if let Ok(url) = serde_json::from_str::<String>(value) {
+                if web_url(&url).is_some() {
+                    let _ = tx.send_blocking(Progress::Thumbnail(url));
+                }
+            }
+        } else if let Some(progress) = line.strip_prefix(PROGRESS_PREFIX) {
+            let mut parts = progress.split('\t').map(str::trim);
+            let percent = parts
+                .next()
+                .and_then(|n| n.trim_end_matches('%').parse::<f32>().ok());
+            if let Some(percent) = percent.filter(|n| n.is_finite()) {
+                let speed = parts.next().unwrap_or("");
+                let eta = parts.next().unwrap_or("");
+                if percent < reported_percent
+                    || percent >= reported_percent + 10.
+                    || (percent >= 100. && reported_percent < 100.)
+                {
+                    reported_percent = percent;
+                    let _ = tx.try_send(Progress::Log(vec![format!(
+                        "Transferência: {percent:.1}% · {speed} · ETA {eta}"
+                    )]));
+                }
+                let _ = tx.try_send(Progress::Download {
+                    percent: percent.clamp(0., 100.),
+                    speed: speed.into(),
+                    eta: eta.into(),
+                });
+            }
+        } else if !line.is_empty() {
+            if line.starts_with("[Merger]")
+                || line.starts_with("[ExtractAudio]")
+                || line.starts_with("[VideoConvertor]")
+                || line.starts_with("[VideoRemuxer]")
+            {
+                let _ = tx.try_send(Progress::Processing);
+            }
+            if pending.len() == 12 {
+                pending.pop_front();
+            }
+            pending.push_back(line.chars().take(1200).collect());
+            if last_log.elapsed() >= Duration::from_millis(500) {
+                let _ = tx.try_send(Progress::Log(pending.drain(..).collect()));
+                last_log = Instant::now();
+            }
+        }
+    });
+    if !pending.is_empty() {
+        let _ = tx.try_send(Progress::Log(pending.into()));
+    }
+    result.map_err(|error| {
+        if !error.to_ascii_lowercase().contains("requested format is not available") {
+            return error;
+        }
+        if is_youtube(&job.url) {
+            return "O YouTube não forneceu uma faixa compatível. Confira o yt-dlp e o runtime JavaScript em Configurações → Ferramentas.".into();
+        }
+        if job.is_audio_only {
+            "Nenhuma faixa de áudio está disponível para este link.".into()
+        } else {
+            "Nenhuma faixa de vídeo está disponível para este link.".into()
+        }
+    })?;
+    file.filter(|file| file.is_file())
+        .ok_or_else(|| "O yt-dlp terminou sem indicar um arquivo final.".into())
+}
+
+fn video_selector(format_id: &str, max_height: Option<u32>) -> String {
+    // Analyzed format IDs are preferences: sites can change them between requests.
+    let exact = (!format_id.is_empty()
+        && format_id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)))
+    .then_some(format_id);
+    let mut formats = Vec::new();
+    if let Some(id) = exact {
+        formats.extend([format!("{id}+ba"), format!("{id}[acodec!=none]")]);
+    }
+    if let Some(height) = max_height {
+        formats.extend([
+            format!("bv[height<={height}]+ba"),
+            format!("b[height<={height}]"),
+            "wv+ba".into(),
+            "w".into(),
+        ]);
+    } else {
+        formats.extend(["bv+ba".into(), "b".into()]);
+    }
+    if let Some(id) = exact {
+        formats.push(id.into());
+    }
+    if let Some(height) = max_height {
+        formats.extend([format!("bv*[height<={height}]"), "wv*".into()]);
+    } else {
+        formats.push("bv*".into());
+    }
+    formats.join("/")
+}
+
+fn supported<'a>(value: &'a str, options: &[&'a str]) -> &'a str {
+    if options.contains(&value) {
+        value
+    } else {
+        options[0]
+    }
+}
+
+fn output_name(input: &str) -> String {
+    let name: String = input
+        .trim()
+        .chars()
+        .take(160)
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let name = name.trim_matches([' ', '.']);
+    if name.is_empty() {
+        "%(title).160B.%(ext)s".into()
+    } else {
+        format!("{}.%(ext)s", name.replace('%', "%%"))
+    }
+}
+
+pub fn section(start: &str, end: &str) -> Result<Option<String>, String> {
+    fn seconds(value: &str) -> Option<u64> {
+        let parts: Vec<_> = value
+            .split(':')
+            .map(str::parse::<u64>)
+            .collect::<Result<_, _>>()
+            .ok()?;
+        if parts.len() > 3 || (parts.len() > 1 && parts[1..].iter().any(|part| *part > 59)) {
+            return None;
+        }
+        parts.iter().try_fold(0u64, |total, part| {
+            total.checked_mul(60)?.checked_add(*part)
+        })
+    }
+    let (start, end) = (start.trim(), end.trim());
+    if start.is_empty() && end.is_empty() {
+        return Ok(None);
+    }
+    let invalid = || "Use segundos inteiros ou HH:MM:SS para cortar o vídeo.".to_string();
+    let start = if start.is_empty() {
+        0
+    } else {
+        seconds(start).ok_or_else(invalid)?
+    };
+    let end = if end.is_empty() {
+        None
+    } else {
+        Some(seconds(end).ok_or_else(invalid)?)
+    };
+    if end.is_some_and(|end| end <= start) {
+        return Err("O fim do corte precisa ser posterior ao início.".into());
+    }
+    Ok(Some(format!(
+        "*{start}-{}",
+        end.map_or_else(|| "inf".into(), |value| value.to_string())
+    )))
+}
+
+pub fn tool_output(name: &str, args: &[&str], control: &Control) -> Result<String, String> {
+    let mut cmd = command(name);
+    cmd.args(args);
+    let mut tail = VecDeque::new();
+    control.run(cmd, |line| {
+        if line.is_empty() {
+            return;
+        }
+        if tail.len() == 6 {
+            tail.pop_front();
+        }
+        tail.push_back(line.chars().take(350).collect::<String>());
+    })?;
+    Ok(tail.into_iter().collect::<Vec<_>>().join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+
+    #[test]
+    fn validates_cut_sections_and_literal_output_names() {
+        assert_eq!(
+            section("01:23", "1:00:00").unwrap().as_deref(),
+            Some("*83-3600")
+        );
+        assert_eq!(section("4", "").unwrap().as_deref(), Some("*4-inf"));
+        assert!(section("1:99", "200").is_err());
+        assert!(section("5", "4").is_err());
+        assert_eq!(output_name("Meu 100%/vídeo"), "Meu 100%%_vídeo.%(ext)s");
+        assert!(web_url("--exec").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn grouped_console_process_has_no_console() {
+        let mut cmd = command("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"
+            $ErrorActionPreference = 'Stop'
+            Add-Type -Namespace MoonVault -Name ConsoleProbe -MemberDefinition @'
+            [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+            public static extern System.IntPtr GetConsoleWindow();
+            [System.Runtime.InteropServices.DllImport("user32.dll")]
+            public static extern bool IsWindowVisible(System.IntPtr hwnd);
+'@
+            $hwnd = [MoonVault.ConsoleProbe]::GetConsoleWindow()
+            if ($hwnd -ne [IntPtr]::Zero -and [MoonVault.ConsoleProbe]::IsWindowVisible($hwnd)) {
+                throw 'Unexpected visible console window'
+            }
+            Write-Output 'No console'
+        "#,
+        ]);
+        let mut output = Vec::new();
+        Control::default()
+            .run(cmd, |line| output.push(line.to_owned()))
+            .unwrap_or_else(|error| panic!("{error}: {output:?}"));
+        assert!(output.iter().any(|line| line == "No console"));
+    }
+
+    #[test]
+    #[ignore = "requires yt-dlp, ffmpeg and ffprobe, and loopback network access"]
+    fn downloads_and_converts_local_media() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("fixture.mp4");
+        let status = command("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=purple:s=96x64:r=12",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=44100",
+                "-t",
+                "3",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let bytes = fs::read(source).unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/fixture.mp4", server.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for mut stream in server.incoming().map_while(Result::ok) {
+                let mut request = Vec::new();
+                let _ = (&mut stream).take(8192).bytes().try_for_each(|byte| {
+                    request.push(byte.ok()?);
+                    (!request.ends_with(b"\r\n\r\n")).then_some(())
+                });
+                let head = request.starts_with(b"HEAD ");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                );
+                if !head {
+                    let _ = stream.write_all(&bytes);
+                }
+            }
+        });
+        let settings = Settings::default();
+        assert!(matches!(
+            analyze(&url, false, &settings, &Control::default()).unwrap(),
+            Analysis::Media(_)
+        ));
+        let (tx, _) = async_channel::bounded(32);
+        let title = "Mídia 100% – São João à Noël, Łódź, İğdır";
+        for (video_format, audio_format, is_audio_only, extension, format_id, max_height) in [
+            ("mp4", "", false, "mp4", "missing-format", None),
+            ("mkv", "", false, "mkv", "", Some(16)),
+            ("mp4", "mp3", true, "mp3", "", None),
+        ] {
+            let job = Job {
+                url: url.clone(),
+                video_format: video_format.into(),
+                audio_format: audio_format.into(),
+                is_audio_only,
+                format_id: format_id.into(),
+                max_height,
+                output_dir_override: folder.path().join(extension),
+                custom_filename: title.into(),
+                ..Job::default()
+            };
+            let path = download(&job, &settings, &Control::default(), &tx).unwrap();
+            assert_eq!(
+                path.file_name().unwrap(),
+                format!("{title}.{extension}").as_str()
+            );
+            let output = command("ffprobe")
+                .args(["-v", "error", "-show_streams"])
+                .arg(path)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let streams = String::from_utf8_lossy(&output.stdout);
+            assert!(streams.contains("codec_type=audio"));
+            assert_eq!(streams.contains("codec_type=video"), !is_audio_only);
+        }
+        drop(server);
+    }
+}

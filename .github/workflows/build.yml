@@ -1,152 +1,92 @@
-name: MoonVault CI
+﻿name: MoonVault CI
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  build-windows:
-    runs-on: windows-latest
-    permissions:
-      contents: write
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: MoonVault-windows-x64
+          - os: ubuntu-24.04
+            artifact: MoonVault-linux-x64
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          node-version: 20
-          cache: 'npm'
-
-      - name: Instalar dependências
-        run: npm ci
-
-      - name: Compilar renderer React
-        run: npm run build:renderer
-
-      - name: Baixar yt-dlp (Windows)
+          components: rustfmt
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype6-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan1
+      - run: cargo fmt --check
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - if: runner.os == 'Windows' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path bin | Out-Null
-          Invoke-WebRequest `
-            -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" `
-            -OutFile "bin\yt-dlp.exe"
-          if (-not (Test-Path "bin\yt-dlp.exe") -or (Get-Item "bin\yt-dlp.exe").Length -eq 0) {
-            throw "yt-dlp download failed or file is empty"
-          }
-
-      - name: Baixar ffmpeg real (Windows)
-        shell: pwsh
+          New-Item -ItemType Directory -Force dist/bin | Out-Null
+          Copy-Item target/release/moonvault.exe,README.md,LICENSE,assets/GPUI-LICENSE-APACHE,assets/fonts/*-OFL.txt dist
+          curl.exe --retry 3 -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe -o dist/bin/yt-dlp.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          curl.exe --retry 3 -fsSL https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -o ffmpeg.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Expand-Archive ffmpeg.zip ffmpeg
+          $bundle = Get-ChildItem ffmpeg -Directory | Select-Object -First 1
+          Copy-Item "$($bundle.FullName)/bin/ffmpeg.exe","$($bundle.FullName)/bin/ffprobe.exe" dist/bin
+          Copy-Item "$($bundle.FullName)/LICENSE" dist/bin/FFmpeg-LICENSE.txt
+          curl.exe --retry 3 -fsSL https://bellard.org/quickjs/binary_releases/quickjs-win-x86_64-2026-06-04.zip -o quickjs.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Expand-Archive quickjs.zip quickjs
+          $runtime = Get-ChildItem quickjs -Recurse -Filter qjs.exe | Select-Object -First 1
+          Copy-Item "$($runtime.DirectoryName)/qjs.exe","$($runtime.DirectoryName)/libwinpthread-1.dll" dist/bin
+          curl.exe --retry 3 -fsSL https://raw.githubusercontent.com/bellard/quickjs/master/LICENSE -o dist/bin/QuickJS-LICENSE.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          curl.exe --retry 3 -fsSL https://raw.githubusercontent.com/mingw-w64/mingw-w64/master/mingw-w64-libraries/winpthreads/COPYING -o dist/bin/Winpthreads-LICENSE.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Compress-Archive -Path dist/* -DestinationPath "${{ matrix.artifact }}.zip"
+      - if: runner.os == 'Linux' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
         run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          mkdir -p dist/bin
+          cp target/release/moonvault README.md LICENSE assets/GPUI-LICENSE-APACHE assets/fonts/*-OFL.txt dist/
+          curl --retry 3 -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux -o dist/bin/yt-dlp
+          chmod +x dist/bin/yt-dlp
+          tar -C dist -czf "${{ matrix.artifact }}.tar.gz" .
+      - if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.artifact }}.zip
+            ${{ matrix.artifact }}.tar.gz
 
-          $url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
-          $zip = "ffmpeg.zip"
-          $tmp = "ffmpeg_tmp"
-          $maxAttempts = 3
-          $ok = $false
-
-          for ($i = 1; $i -le $maxAttempts; $i++) {
-            if (Test-Path $zip) { Remove-Item $zip -Force }
-            if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
-
-            try {
-              Invoke-WebRequest -Uri $url -OutFile $zip
-              if (-not (Test-Path $zip)) { throw "zip não foi criado" }
-
-              $zipSize = (Get-Item $zip).Length
-              if ($zipSize -lt 10000000) { throw "zip pequeno demais: $zipSize bytes" }
-
-              Expand-Archive -Path $zip -DestinationPath $tmp -Force
-
-              $ffmpeg = Get-ChildItem -Path $tmp -Recurse -Filter "ffmpeg.exe" |
-                Where-Object { $_.FullName -match "\\bin\\ffmpeg\.exe$" } |
-                Sort-Object Length -Descending |
-                Select-Object -First 1
-
-              if (-not $ffmpeg) { throw "ffmpeg.exe não encontrado após extração" }
-              if ($ffmpeg.Length -lt 1000000) { throw "ffmpeg.exe extraído inválido: $($ffmpeg.Length) bytes" }
-
-              Copy-Item $ffmpeg.FullName -Destination "bin\ffmpeg.exe" -Force
-
-              if (-not (Test-Path "bin\ffmpeg.exe")) { throw "bin\ffmpeg.exe não foi criado" }
-
-              $finalSize = (Get-Item "bin\ffmpeg.exe").Length
-              if ($finalSize -lt 1000000) { throw "bin\ffmpeg.exe inválido: $finalSize bytes" }
-
-              $ok = $true
-              break
-            } catch {
-              Write-Host "Tentativa $i falhou: $($_.Exception.Message)"
-              if ($i -eq $maxAttempts) { throw }
-              Start-Sleep -Seconds (5 * $i)
-            }
-          }
-
-          if (-not $ok) { throw "Falha ao preparar ffmpeg.exe" }
-
-          Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item $zip -Force -ErrorAction SilentlyContinue
-
-      - name: Verificar binários
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-
-          if (-not (Test-Path "bin\ffmpeg.exe")) { throw "ffmpeg.exe ausente" }
-          if (-not (Test-Path "bin\yt-dlp.exe")) { throw "yt-dlp.exe ausente" }
-
-          $ffmpegSize = (Get-Item "bin\ffmpeg.exe").Length
-          $ytDlpSize = (Get-Item "bin\yt-dlp.exe").Length
-
-          if ($ffmpegSize -lt 1000000) { throw "ffmpeg.exe parece corrompido (menor que 1 MB)" }
-          if ($ytDlpSize -lt 100000) { throw "yt-dlp.exe parece inválido" }
-
-          Get-ChildItem bin | Format-Table Name, Length
-
-      - name: Build Windows (installer + portable)
-        env:
-          GH_TOKEN: ${{ secrets.GH_TOKEN }}
-        run: npm run publish:win:ci
-
-  build-linux:
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v4
         with:
-          node-version: 20
-          cache: 'npm'
-
-      - name: Instalar dependências
-        run: npm ci
-
-      - name: Compilar renderer React
-        run: npm run build:renderer
-
-      - name: Baixar yt-dlp e instalar ffmpeg (Linux)
+          pattern: MoonVault-*
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
         run: |
-          mkdir -p bin
-          curl -fL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o bin/yt-dlp
-          chmod +x bin/yt-dlp
-          sudo apt-get install -y ffmpeg
-          cp $(which ffmpeg) bin/ffmpeg
-          chmod +x bin/ffmpeg
-
-      - name: Verificar binários
-        run: |
-          echo "=== bin/ contents ==="
-          ls -lh bin/
-          [ -s bin/ffmpeg ] || (echo "ffmpeg is missing or empty" && exit 1)
-          [ -s bin/yt-dlp  ] || (echo "yt-dlp is missing or empty" && exit 1)
-
-      - name: Build Linux AppImage
-        env:
-          GH_TOKEN: ${{ secrets.GH_TOKEN }}
-        run: npm run publish:linux:ci
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY"; then
+            gh release upload "$TAG" MoonVault-windows-x64.zip MoonVault-linux-x64.tar.gz --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" MoonVault-windows-x64.zip MoonVault-linux-x64.tar.gz --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          fi

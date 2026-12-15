@@ -1,43 +1,15 @@
-# Node
-node_modules/          
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*  
-.npmrc   
+/target/
+/.build-tools/
+/dist/
+/bin/
 
-# Electron Build Output
-dist/                  
-out/                   
-
-# Renderer
-renderer/dist/
-
-# Binários externos (yt-dlp, ffmpeg) 
-bin/yt-dlp
-bin/yt-dlp.exe
-bin/ffmpeg
-bin/ffmpeg.exe
-bin/ffprobe
-bin/ffprobe.exe
-
-# Dados do usuário / Electron runtime
 *.log
-.DS_Store              
-Thumbs.db              
-desktop.ini
-
-# Segredos e variáveis de ambiente 
-.env
-.env.local
-.env.*
-
-# IDEs e editores 
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# Cache e temporários 
-.cache/
 *.tmp
 *.temp
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+.env
+.env.*

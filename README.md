@@ -1,115 +1,41 @@
+﻿# MoonVault
+
 <p align="center">
-  <img src="logos/moonvault-logo.png" alt="Logo MoonVault - Downloader" width="300">
+  <img src="logos/moonvault-logo.png" alt="MoonVault" width="280">
 </p>
 
-MoonVault é um aplicativo desktop para download de vídeos e áudios construído com Electron, FFmpeg e [yt-dlp](https://github.com/yt-dlp/yt-dlp). Ele oferece uma interface visual para configurar e executar downloads de centenas de plataformas, incluindo YouTube, Instagram, Twitter (X), TikTok e outras. Este é um "projeto de garagem", não tenho intenção de lucrar com o aplicativo, nem de torná-lo popular, até porque já existem muitos outros que fazem exatamente a mesma coisa. Ele foi feito com carinho para uso pessoal, porque eu queria uma interface bonita e algumas funções específicas, mas decidi deixá-lo disponível publicamente para amigos e quem encontrar e quiser baixar.
+MoonVault é um downloader de vídeo e áudio para desktop, escrito em Rust com [GPUI](https://gpui.rs/). O [yt-dlp](https://github.com/yt-dlp/yt-dlp) obtém os arquivos e o [FFmpeg](https://ffmpeg.org/) faz a conversão, a mesclagem e os cortes.
 
-[![Electron.js](https://img.shields.io/badge/Electron-191970?style=for-the-badge&logo=Electron&logoColor=white)](https://www.electronjs.org/)
-[![FFmpeg](https://shields.io/badge/FFmpeg-%23171717.svg?logo=ffmpeg&style=for-the-badge&labelColor=171717&logoColor=5cb85c)](https://github.com/BtbN/FFmpeg-Builds)
-[![Windows](https://img.shields.io/badge/Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/SiirMoon/MoonVault/releases/)
-[![Linux](https://img.shields.io/badge/Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/SiirMoon/MoonVault/releases/)
+- Vídeo em MP4, WebM, MKV ou MOV e áudio em MP3, M4A, Opus, FLAC ou WAV.
+- Análise de links, seleção de qualidade e seleção de itens de uma playlist.
+- Fila persistente e histórico pesquisável, com opção para baixar novamente.
+- Pasta e nome personalizados, cortes por tempo, legendas, capítulos, miniaturas e descrição.
+- Instrument Sans e Fira Code embutidas. Catppuccin Mocha, Rosé Pine Dawn, AMOLED, Nord, Everforest, Tokyo Night e modo Sistema.
 
-> [!WARNING]
-> Ao baixar a executar o aplicativo, você receberá um aviso do windows alegando que protegeu seu PC ao não deixar abrir o aplicativo, clique em "Executar assim mesmo". Esse é um certificado pago e não tem como bancar.
-[![VirusTotal](https://img.shields.io/badge/VirusTotal-PASSING-brightgreen?style=flat-square)](https://www.virustotal.com/gui/file/80319652e43105030d1646fe45cbfab17c32797a69fdde4aef4cb01232c22353/detection)
+## Executar
 
-Inspirado no yt-dlp-GUI: https://github.com/kannagi0303/yt-dlp-gui
+As versões compiladas ficam nas [Releases do MoonVault](https://github.com/SiirMoon/MoonVault/releases). Extraia todo o pacote antes de executar. No Windows, abra `moonvault.exe`. No Linux, instale o pacote `ffmpeg` da sua distribuição e execute `./moonvault` em uma sessão gráfica com suporte a Vulkan.
 
----
+Para compilar, instale o Rust estável. No Windows, use o toolchain MSVC, Visual Studio Build Tools com a carga de trabalho **Desenvolvimento para desktop com C++** e um Windows SDK com `fxc.exe`. No Ubuntu 24.04, instale as bibliotecas usadas pelo GPUI.
 
-## Screenshots
+```sh
+sudo apt install build-essential pkg-config libfontconfig1-dev libfreetype6-dev   libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev   libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan1
+```
 
-| Screenshot Downloader (Dark Mode) | Screenshot Fila (Dark Mode) |
-|---------|---------|
-| ![Downloader](screenshots/MoonVault_Downloader.png) | ![Fila](screenshots/MoonVault_Fila.png) |
-| Screenshot Downloader (Light Mode) | Screenshot Fila (Light Mode) |
-| ![Downloader](screenshots/MoonVault_Downloader_Light.png) | ![Fila](screenshots/MoonVault_Fila_Light.png) |
+```sh
+cargo run --locked --release
+```
 
-<details>
-<summary>Screenshots Temas</summary>
+O app procura yt-dlp e FFmpeg em `bin/` ao lado do executável e no `PATH`. Ao executar a partir do checkout, também procura em `bin/` na raiz do projeto. Coloque o `ffprobe` junto do FFmpeg. Para o YouTube, o pacote portátil de Windows inclui QuickJS e o MoonVault também reconhece instalações compatíveis de Deno e Node. Consulte o [guia de runtimes do yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/EJS) para outras instalações. É possível verificar as ferramentas e atualizar o executável independente do yt-dlp em **Configurações → Ferramentas**.
 
-| AMOLED | Everforest |
-|---------|---------|
-| ![Downloader](screenshots/MoonVault_amoled.png) | ![Downloader](screenshots/MoonVault_Everforest.png) |
-| Nord | Tokyo Night |
-| ![Downloader](screenshots/MoonVault_nord.png) | ![Downloader](screenshots/MoonVault_Tokyo.png) |
+## Dados e autenticação
 
-</details>
+No Windows, os dados ficam em `%APPDATA%\moonvault\native.json`. No Linux, ficam em `$XDG_CONFIG_HOME/moonvault/native.json` ou `~/.config/moonvault/native.json`. Na primeira abertura, o app importa as configurações, os itens pendentes e o histórico de `config.json` da versão Electron, se houver. A variável `MOONVAULT_DATA_DIR` permite escolher outro diretório para esses dados.
 
----
-## Funcionalidades
+Para sites que exigem login, selecione um arquivo `cookies.txt` ou um navegador em **Configurações → Autenticação**. O MoonVault delega a leitura dos cookies ao yt-dlp.
 
-**Interface**
-- Modo escuro ([Catppuccin Mocha](https://github.com/catppuccin)) e claro ([Rosé Pine Dawn](https://github.com/rose-pine))
-  - Temas: AMOLED (Escuro total), [Nord (Dark/Light)](https://github.com/nordtheme/nord), [Everforest (Dark/Light)](https://github.com/sainnhe/everforest), [Tokyo Night (Dark/Light)](https://github.com/tokyo-night)
-- Moderna e leve, mas sem muita poluição
-
-**Downloads**
-- Vídeo em qualquer qualidade disponível (4K, 1080p, 720p, etc.)
-- Áudio com conversão para MP3, M4A, OPUS, FLAC ou WAV
-- Incorporação de capítulos, legendas e thumbnail no arquivo
-- Suporte a playlists com seleção individual de itens
-- Nome de arquivo personalizado antes de baixar
-- Pasta de destino configurável por download, sem alterar o padrão global
-
-**Fila**
-- Adicione múltiplos links à fila e baixe todos em sequência ou em paralelo
-- A fila persiste entre sessões, se fechar o app, os itens pendentes são restaurados na próxima abertura
-
-**Histórico**
-- Registro dos downloads com thumbnail, tipo e data
-- Busca por título ou URL
-- Botão para repetir um download diretamente do histórico
-
-**Configurações**
-- Pastas separadas para vídeo e áudio
-- Formato padrão de vídeo e áudio
-- Suporte a cookies para sites que exigem autenticação
-- Modo claro e escuro com troca instantânea
-
-**Sistema**
-- Verificação e atualização automática do yt-dlp
-- Indicador de espaço em disco na pasta de destino
-
----
-
-> [!TIP]
-> Cheque a [Wiki](https://github.com/SiirMoon/MoonVault/wiki) para esclarecer possíveis dúvidas!
-
-## Autenticação para sites protegidos
-
-Alguns sites como Instagram, Twitter e Facebook exigem que você esteja autenticado para baixar certos conteúdos. Há duas formas de configurar isso:
-
-**Opção 1: arquivo cookies.txt**
-
-Instale a extensão "[Get cookies.txt LOCALLY](https://github.com/kairi003/Get-cookies.txt-LOCALLY)" no Chrome, Firefox ou qualquer outro navegador, acesse o site com sua conta, exporte o arquivo e selecione-o em Configurações > Autenticação. 
-
-**Opção 2: cookies do navegador**
-
-Faça login no site no seu navegador e selecione o navegador diretamente nas configurações do MoonVault. O yt-dlp lê os cookies automaticamente.
-
-> [!TIP]
-> Recomendo que desative os coookies ao baixar alguns conteúdos do YouTube.
-
----
-
-**Localização do banco de dados do programa no seu PC**
-
-Onde o software armazena histórico, resumo da sessão anterior e etc.: 
-```C:\Users\SEU_USER\AppData\Roaming\moonvault```
-
-
-## Sites suportados
-
-O MoonVault suporta qualquer plataforma que o yt-dlp suporte. A lista completa está disponível em:
-
-https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md
-
----
-
-
-
+A fila usa um download simultâneo por padrão nas instalações novas. Aumente o limite em **Configurações → Downloads** se quiser rodar tarefas em paralelo.
 
 ## Licença
 
-MIT
+[MIT](LICENSE). As fontes são distribuídas sob a [SIL Open Font License](assets/fonts/InstrumentSans-OFL.txt). O campo de texto é adaptado de um exemplo do GPUI sob a [Apache 2.0](assets/GPUI-LICENSE-APACHE).
