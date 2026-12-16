@@ -116,7 +116,12 @@ unsafe extern "system" fn callback(
     state: usize,
 ) -> LRESULT {
     if message == CALLBACK {
-        let state = unsafe { &*(state as *const State) };
+        // Calls into Windows can re-enter the subclass and destroy the window.
+        let state = unsafe {
+            let ptr = state as *const State;
+            Rc::increment_strong_count(ptr);
+            Rc::from_raw(ptr)
+        };
         match lparam.0 as u32 {
             NIN_BALLOONUSERCLICK => {
                 if unsafe { IsIconic(hwnd) }.as_bool() {
@@ -124,9 +129,9 @@ unsafe extern "system" fn callback(
                 }
                 let _ = unsafe { SetForegroundWindow(hwnd) };
                 let _ = state.activate.try_send(());
-                remove(hwnd, state, wparam.0 as u32);
+                remove(hwnd, &state, wparam.0 as u32);
             }
-            NIN_BALLOONHIDE | NIN_BALLOONTIMEOUT => remove(hwnd, state, wparam.0 as u32),
+            NIN_BALLOONHIDE | NIN_BALLOONTIMEOUT => remove(hwnd, &state, wparam.0 as u32),
             _ => {}
         }
         return LRESULT(0);

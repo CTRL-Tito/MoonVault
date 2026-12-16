@@ -7,7 +7,7 @@ use std::{
 
 use gpui::{
     AppContext, Context, Entity, FocusHandle, Focusable, Image, ImageFormat, PathPromptOptions,
-    Window,
+    RenderImage, Window,
 };
 
 use crate::{
@@ -34,6 +34,21 @@ pub const PAGES: &[(Page, (&str, &str))] = &[
     (Page::Settings, ("Configurações", "Settings")),
     (Page::About, ("Sobre", "About")),
 ];
+
+fn interface_logo() -> Arc<RenderImage> {
+    // The largest use is 56 logical pixels, so 256px also covers 400% DPI.
+    let mut pixels = image::load_from_memory_with_format(
+        include_bytes!("../logos/moonvault-icon.png"),
+        image::ImageFormat::Png,
+    )
+    .expect("embedded MoonVault icon is a valid PNG")
+    .thumbnail(256, 256)
+    .into_rgba8();
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+}
 
 pub enum JobStatus {
     Pending,
@@ -86,7 +101,7 @@ pub struct MoonVault {
     pub format_picker: bool,
     pub queue_running: bool,
     pub sidebar_collapsed: bool,
-    pub logo: Arc<Image>,
+    pub logo: Arc<RenderImage>,
     pub wordmark: Arc<Image>,
     pub notice: Text,
     pub notice_file: Option<PathBuf>,
@@ -205,10 +220,7 @@ impl MoonVault {
             format_picker: false,
             queue_running: false,
             sidebar_collapsed: false,
-            logo: Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                include_bytes!("../logos/moonvault-icon.png").to_vec(),
-            )),
+            logo: interface_logo(),
             wordmark: Arc::new(Image::from_bytes(
                 ImageFormat::Png,
                 include_bytes!("../logos/moonvault-name.png").to_vec(),
@@ -294,22 +306,21 @@ impl MoonVault {
                 true,
             );
         } else {
-            let snapshot = State {
-                settings: self.settings.clone(),
-                persisted_queue: self
-                    .queue
-                    .iter()
-                    .filter(|item| {
-                        matches!(
-                            item.status,
-                            JobStatus::Pending | JobStatus::Downloading { .. }
-                        )
-                    })
-                    .map(|item| item.job.clone())
-                    .collect(),
-                history: self.history.clone(),
-            };
-            if let Err(error) = self.store.save(snapshot) {
+            let persisted_queue = self
+                .queue
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item.status,
+                        JobStatus::Pending | JobStatus::Downloading { .. }
+                    )
+                })
+                .map(|item| &item.job)
+                .collect();
+            if let Err(error) = self
+                .store
+                .save(&self.settings, persisted_queue, &self.history)
+            {
                 self.result(
                     message!(
                         "Falha ao salvar os dados locais: {error}",

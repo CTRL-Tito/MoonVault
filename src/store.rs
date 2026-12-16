@@ -1,5 +1,6 @@
 use std::{
-    fs, io,
+    fs,
+    io::{self, BufWriter, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -222,7 +223,7 @@ impl History {
     }
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct State {
     #[serde(flatten)]
@@ -278,11 +279,34 @@ impl Store {
         Ok(data)
     }
 
-    pub fn save(&self, data: State) -> io::Result<()> {
+    pub fn save(
+        &self,
+        settings: &Settings,
+        persisted_queue: Vec<&Job>,
+        history: &[History],
+    ) -> io::Result<()> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Snapshot<'a> {
+            #[serde(flatten)]
+            settings: &'a Settings,
+            persisted_queue: Vec<&'a Job>,
+            history: &'a [History],
+        }
+
         let directory = self.path.parent().expect("store path has a parent");
         fs::create_dir_all(directory)?;
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(file.as_file_mut(), &data)?;
+        let snapshot = Snapshot {
+            settings,
+            persisted_queue,
+            history,
+        };
+        {
+            let mut writer = BufWriter::new(file.as_file_mut());
+            serde_json::to_writer(&mut writer, &snapshot)?;
+            writer.flush()?;
+        }
         file.as_file().sync_all()?;
         file.persist(&self.path)?;
         Ok(())
@@ -308,9 +332,17 @@ mod tests {
         for choice in [ActiveDownloadClose::Background, ActiveDownloadClose::Exit] {
             let mut state = State::default();
             state.settings.active_download_close = choice;
-            store.save(state).unwrap();
+            let job = Job {
+                url: "https://example.org/media".into(),
+                title: "Mídia".into(),
+                ..Job::default()
+            };
+            let history = [History::completed(job.clone(), PathBuf::from("media.mp4"))];
+            store.save(&state.settings, vec![&job], &history).unwrap();
             let restored = store.load().unwrap();
             assert!(restored.settings.active_download_close == choice);
+            assert_eq!(restored.persisted_queue[0].url, job.url);
+            assert_eq!(restored.history[0].title, job.title);
         }
     }
 
@@ -340,10 +372,16 @@ mod tests {
             state.history[0].repeat(&state.settings).video_format,
             "webm"
         );
-        store.save(state).unwrap();
+        store
+            .save(
+                &state.settings,
+                state.persisted_queue.iter().collect(),
+                &state.history,
+            )
+            .unwrap();
         assert_eq!(fs::read_to_string(legacy).unwrap(), raw);
         assert_eq!(store.load().unwrap().persisted_queue.len(), 1);
-        store.save(State::default()).unwrap();
+        store.save(&Settings::default(), Vec::new(), &[]).unwrap();
         assert!(store.load().unwrap().persisted_queue.is_empty());
     }
 }

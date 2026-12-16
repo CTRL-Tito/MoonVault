@@ -49,11 +49,26 @@ pub async fn check() -> Option<Update> {
     if !cfg!(windows) {
         return None;
     }
-    network::runtime()?.spawn(fetch()).await.ok()?
+    // The startup check is a single request. Leave the persistent thumbnail
+    // runtime and client uninitialized until they're needed.
+    let (send, receive) = async_channel::bounded(1);
+    std::thread::Builder::new()
+        .name("moonvault-update-check".into())
+        .spawn(move || {
+            let update = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()
+                .and_then(|runtime| runtime.block_on(fetch()));
+            let _ = send.try_send(update);
+        })
+        .ok()?;
+    receive.recv().await.ok()?
 }
 
 async fn fetch() -> Option<Update> {
-    let mut response = network::client()?
+    let client = network::new_client()?;
+    let mut response = client
         .get(LATEST_RELEASE)
         .header("Accept", "application/vnd.github+json")
         .send()

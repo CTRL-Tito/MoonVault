@@ -1,7 +1,7 @@
 use std::{
     collections::VecDeque,
     env, fs,
-    io::{self, BufRead, BufReader},
+    io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -25,6 +25,7 @@ use crate::{
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const JS_RUNTIMES: &[(&str, &str)] = &[("deno", "deno"), ("node", "node"), ("quickjs", "qjs")];
+const MAX_TOOL_LINE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Default, Deserialize)]
 pub struct Media {
@@ -71,6 +72,10 @@ struct Process {
 impl Control {
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::Release);
+        self.stop_child();
+    }
+
+    fn stop_child(&self) {
         if let Some(child) = self.0.child.lock().expect("child lock").as_mut() {
             let _ = child.kill();
         }
@@ -111,10 +116,9 @@ impl Control {
         let mut reader = BufReader::new(reader);
         let mut bytes = Vec::new();
         let mut last_error = String::new();
-        loop {
-            bytes.clear();
-            match reader.read_until(b'\n', &mut bytes) {
-                Ok(0) => break,
+        let output_error = loop {
+            match read_tool_line(&mut reader, &mut bytes, MAX_TOOL_LINE_BYTES) {
+                Ok(0) => break None,
                 Ok(_) => {
                     let text = String::from_utf8_lossy(&bytes);
                     let text = text.trim_end();
@@ -123,13 +127,19 @@ impl Control {
                     }
                     line(text);
                 }
-                Err(e) => {
-                    self.cancel();
-                    last_error = e.to_string();
-                    break;
+                Err(error) => {
+                    self.stop_child();
+                    break Some(if error.kind() == io::ErrorKind::InvalidData {
+                        Text::new(
+                            "A ferramenta retornou uma linha de saída grande demais.",
+                            "The tool returned an oversized output line.",
+                        )
+                    } else {
+                        error.to_string().into()
+                    });
                 }
             }
-        }
+        };
         let mut child = self
             .0
             .child
@@ -140,6 +150,8 @@ impl Control {
         let status = child.wait().map_err(|e| e.to_string())?;
         if self.cancelled() {
             Err(Text::new("Cancelado", "Canceled"))
+        } else if let Some(error) = output_error {
+            Err(error)
         } else if status.success() {
             Ok(())
         } else if last_error.is_empty() {
@@ -151,6 +163,19 @@ impl Control {
             Err(last_error.into())
         }
     }
+}
+
+fn read_tool_line(
+    reader: &mut impl BufRead,
+    bytes: &mut Vec<u8>,
+    max_bytes: usize,
+) -> io::Result<usize> {
+    bytes.clear();
+    let length = reader.take(max_bytes as u64 + 1).read_until(b'\n', bytes)?;
+    if length > max_bytes {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(length)
 }
 
 pub fn web_url(value: &str) -> Option<Url> {
@@ -821,6 +846,22 @@ mod tests {
         io::{Read, Write},
         net::TcpListener,
     };
+
+    #[test]
+    fn tool_output_reader_caps_a_line_before_buffering_the_rest() {
+        let mut buffer = Vec::new();
+        let mut regular = io::Cursor::new(b"media\ndone");
+        assert_eq!(read_tool_line(&mut regular, &mut buffer, 6).unwrap(), 6);
+        assert_eq!(buffer, b"media\n");
+        assert_eq!(read_tool_line(&mut regular, &mut buffer, 6).unwrap(), 4);
+        assert_eq!(buffer, b"done");
+
+        let mut oversized = io::Cursor::new(b"0123456789\n");
+        let error = read_tool_line(&mut oversized, &mut buffer, 6).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(oversized.position(), 7);
+        assert_eq!(buffer.len(), 7);
+    }
 
     #[test]
     fn validates_cut_sections_and_literal_output_names() {

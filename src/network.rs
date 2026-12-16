@@ -19,13 +19,13 @@ pub fn runtime() -> Option<&'static Handle> {
 
 pub fn client() -> Option<&'static reqwest::Client> {
     static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .timeout(Duration::from_secs(8))
-                .user_agent("MoonVault")
-                .build()
-                .ok()
-        })
-        .as_ref()
+    CLIENT.get_or_init(new_client).as_ref()
+}
+
+pub fn new_client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .user_agent("MoonVault")
+        .build()
+        .ok()
 }
