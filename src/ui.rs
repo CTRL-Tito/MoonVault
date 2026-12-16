@@ -19,7 +19,7 @@ use crate::{
 };
 
 const MONO: &str = "Fira Code";
-const RELEASES: &str = "https://github.com/SiirMoon/MoonVault/releases/latest";
+const RELEASES: &str = "https://github.com/CTRL-Tito/MoonVault/releases/latest";
 
 fn icon(name: &'static str, color: u32) -> gpui::Svg {
     gpui::svg()
@@ -82,6 +82,7 @@ impl Render for MoonVault {
                             root.child(
                                 row()
                                     .flex_shrink_0()
+                                    .gap_2()
                                     .px_5()
                                     .py_2()
                                     .bg(rgb(t.surface))
@@ -104,9 +105,20 @@ impl Render for MoonVault {
                                         cx,
                                         |app, _, cx| {
                                             app.notice.clear();
+                                            app.notice_file = None;
                                             cx.notify();
                                         },
-                                    )),
+                                    ))
+                                    .when_some(self.notice_file.clone(), |row, file| {
+                                        row.child(action(
+                                            "open-notice",
+                                            "Abrir",
+                                            t,
+                                            false,
+                                            cx,
+                                            move |app, _, cx| app.open(&file, cx),
+                                        ))
+                                    }),
                             )
                         }),
                 ),
@@ -265,6 +277,9 @@ impl MoonVault {
                     .child(
                         button_style(action("console", "", t, false, cx, |app, _, cx| {
                             app.console = !app.console;
+                            if app.console {
+                                app.console_scroll.scroll_to_bottom();
+                            }
                             cx.notify();
                         }))
                         .child(icon("logs", t.secondary))
@@ -379,14 +394,18 @@ impl MoonVault {
     fn queue_row_at(&self, index: usize, t: Theme, cx: &Context<Self>) -> Div {
         let item = &self.queue[index];
         let id = item.id;
-        let (status, color, percent) = match &item.status {
-            JobStatus::Pending => ("Aguardando".into(), t.muted, 0.),
-            JobStatus::Downloading { percent, details } => (details.clone(), t.accent, *percent),
-            JobStatus::Done(_) => ("Concluído".into(), t.success, 100.),
-            JobStatus::Failed(message) => (message.clone(), t.error, 0.),
-            JobStatus::Cancelled => ("Cancelado".into(), t.muted, 0.),
+        let (status, color, transfer) = match &item.status {
+            JobStatus::Pending => ("Aguardando".into(), t.muted, None),
+            JobStatus::Downloading {
+                percent,
+                details,
+                speed,
+            } => (details.clone(), t.accent, Some((*percent, speed.as_str()))),
+            JobStatus::Done(_) => ("Concluído".into(), t.success, Some((100., ""))),
+            JobStatus::Failed(message) => (message.clone(), t.error, None),
+            JobStatus::Cancelled => ("Cancelado".into(), t.muted, None),
         };
-        column().w_full().h(px(86.)).pb_2().child(
+        column().w_full().h(px(90.)).pb_2().child(
             card(t)
                 .flex_1()
                 .min_h_0()
@@ -477,20 +496,39 @@ impl MoonVault {
                             },
                         ),
                 )
-                .child(
-                    div()
-                        .h(px(3.))
-                        .w_full()
-                        .rounded_full()
-                        .bg(rgb(t.elevated))
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(percent / 100.))
-                                .rounded_full()
-                                .bg(rgb(color)),
-                        ),
-                ),
+                .when_some(transfer, |card, (percent, speed)| {
+                    card.child(
+                        row()
+                            .gap_2()
+                            .font_family(MONO)
+                            .text_size(px(11.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h(px(6.))
+                                    .rounded_full()
+                                    .bg(rgb(t.elevated))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(percent / 100.))
+                                            .rounded_full()
+                                            .bg(rgb(color)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .min_w(px(40.))
+                                    .text_right()
+                                    .child(format!("{percent:.0}%")),
+                            )
+                            .when(!speed.is_empty(), |row| {
+                                row.child(
+                                    div().text_color(rgb(t.secondary)).child(speed.to_owned()),
+                                )
+                            }),
+                    )
+                }),
         )
     }
 
@@ -561,12 +599,20 @@ impl MoonVault {
                                     let i = matching[slot];
                                     let entry = &app.history[i];
                                     let date = history_date(entry.timestamp, &entry.date);
-                                    let meta =
-                                        [entry.format.to_uppercase(), date, entry.url.clone()]
-                                            .into_iter()
-                                            .filter(|s| !s.is_empty())
-                                            .collect::<Vec<_>>()
-                                            .join("  ·  ");
+                                    let meta = [
+                                        entry.format.to_uppercase(),
+                                        if entry.failed {
+                                            "Falhou".into()
+                                        } else {
+                                            String::new()
+                                        },
+                                        date,
+                                        entry.url.clone(),
+                                    ]
+                                    .into_iter()
+                                    .filter(|s| !s.is_empty())
+                                    .collect::<Vec<_>>()
+                                    .join("  ·  ");
                                     column().w_full().h(px(72.)).pb_2().child(
                                         card(t).flex_1().py_2().justify_center().child(
                                             row()
@@ -633,6 +679,21 @@ impl MoonVault {
         let settings = &self.settings;
         scroll_page("settings")
             .child(heading("Configurações"))
+            .child(card(t).child(section("Notificações")).child(pill(
+                "download-notifications",
+                if settings.notifications {
+                    "Avisos e som ativados"
+                } else {
+                    "Avisos e som desativados"
+                },
+                settings.notifications,
+                t,
+                cx,
+                |app, _, cx| {
+                    app.settings.notifications = !app.settings.notifications;
+                    app.save(cx);
+                },
+            )))
             .child(
                 card(t)
                     .child(section("Downloads"))
@@ -862,16 +923,19 @@ impl MoonVault {
                             cx,
                             |app, _, cx| {
                                 app.open(
-                                    &PathBuf::from("https://github.com/SiirMoon/MoonVault"),
+                                    &PathBuf::from("https://github.com/CTRL-Tito/MoonVault"),
                                     cx,
                                 )
                             },
                         ))
                         .child(action("help", "Wiki", t, false, cx, |app, _, cx| {
                             app.open(
-                                &PathBuf::from("https://github.com/SiirMoon/MoonVault/wiki"),
+                                &PathBuf::from("https://github.com/CTRL-Tito/MoonVault/wiki"),
                                 cx,
                             )
+                        }))
+                        .child(action("author", "CTRL-Tito", t, false, cx, |app, _, cx| {
+                            app.open(&PathBuf::from("https://github.com/CTRL-Tito"), cx)
                         })),
                 ),
         )
@@ -905,6 +969,7 @@ impl MoonVault {
             .child(
                 column()
                     .id("console-lines")
+                    .track_scroll(&self.console_scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -914,12 +979,13 @@ impl MoonVault {
                     .text_size(px(11.))
                     .line_height(px(17.))
                     .text_color(rgb(t.secondary))
-                    .children(
-                        self.logs
-                            .iter()
-                            .rev()
-                            .map(|line| div().flex_shrink_0().line_clamp(3).child(line.clone())),
-                    ),
+                    .children(self.logs.iter().map(|line| {
+                        div()
+                            .h(px(18.))
+                            .flex_shrink_0()
+                            .truncate()
+                            .child(line.clone())
+                    })),
             )
     }
 }

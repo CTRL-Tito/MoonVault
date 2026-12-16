@@ -1,4 +1,4 @@
-﻿name: MoonVault CI
+﻿name: MoonVault Windows
 
 on:
   push:
@@ -12,81 +12,78 @@ permissions:
 
 jobs:
   build:
-    strategy:
-      matrix:
-        include:
-          - os: windows-latest
-            artifact: MoonVault-windows-x64
-          - os: ubuntu-24.04
-            artifact: MoonVault-linux-x64
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype6-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan1
       - run: cargo fmt --check
       - run: cargo test --locked
       - run: cargo build --locked --release
-      - if: runner.os == 'Windows' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+      - name: Preparar pacote sem ferramentas
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist/bin | Out-Null
-          Copy-Item target/release/moonvault.exe,README.md,LICENSE,assets/GPUI-LICENSE-APACHE,assets/fonts/*-OFL.txt dist
-          curl.exe --retry 3 -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe -o dist/bin/yt-dlp.exe
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force packages/standalone | Out-Null
+          Copy-Item target/release/moonvault.exe,README.md,LICENSE,assets/GPUI-LICENSE-APACHE,assets/fonts/*-OFL.txt packages/standalone
+          Compress-Archive -Path packages/standalone/* -DestinationPath MoonVault-windows-x64-sem-ferramentas.zip
+      - name: Preparar pacote com ferramentas
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force packages/bundled/bin | Out-Null
+          Copy-Item packages/standalone/* packages/bundled
+          $tools = 'packages/bundled/bin'
+          curl.exe --retry 3 -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe -o "$tools/yt-dlp.exe"
           curl.exe --retry 3 -fsSL https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -o ffmpeg.zip
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Expand-Archive ffmpeg.zip ffmpeg
-          $bundle = Get-ChildItem ffmpeg -Directory | Select-Object -First 1
-          Copy-Item "$($bundle.FullName)/bin/ffmpeg.exe","$($bundle.FullName)/bin/ffprobe.exe" dist/bin
-          Copy-Item "$($bundle.FullName)/LICENSE" dist/bin/FFmpeg-LICENSE.txt
+          $ffmpeg = Get-ChildItem ffmpeg -Directory | Select-Object -First 1
+          Copy-Item "$($ffmpeg.FullName)/bin/ffmpeg.exe","$($ffmpeg.FullName)/bin/ffprobe.exe" $tools
+          Copy-Item "$($ffmpeg.FullName)/LICENSE" "$tools/FFmpeg-LICENSE.txt"
           curl.exe --retry 3 -fsSL https://bellard.org/quickjs/binary_releases/quickjs-win-x86_64-2026-06-04.zip -o quickjs.zip
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Expand-Archive quickjs.zip quickjs
           $runtime = Get-ChildItem quickjs -Recurse -Filter qjs.exe | Select-Object -First 1
-          Copy-Item "$($runtime.DirectoryName)/qjs.exe","$($runtime.DirectoryName)/libwinpthread-1.dll" dist/bin
-          curl.exe --retry 3 -fsSL https://raw.githubusercontent.com/bellard/quickjs/master/LICENSE -o dist/bin/QuickJS-LICENSE.txt
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          curl.exe --retry 3 -fsSL https://raw.githubusercontent.com/mingw-w64/mingw-w64/master/mingw-w64-libraries/winpthreads/COPYING -o dist/bin/Winpthreads-LICENSE.txt
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Compress-Archive -Path dist/* -DestinationPath "${{ matrix.artifact }}.zip"
-      - if: runner.os == 'Linux' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
-        run: |
-          mkdir -p dist/bin
-          cp target/release/moonvault README.md LICENSE assets/GPUI-LICENSE-APACHE assets/fonts/*-OFL.txt dist/
-          curl --retry 3 -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux -o dist/bin/yt-dlp
-          chmod +x dist/bin/yt-dlp
-          tar -C dist -czf "${{ matrix.artifact }}.tar.gz" .
-      - if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
+          Copy-Item "$($runtime.DirectoryName)/qjs.exe","$($runtime.DirectoryName)/libwinpthread-1.dll" $tools
+          curl.exe --retry 3 -fsSL https://raw.githubusercontent.com/bellard/quickjs/master/LICENSE -o "$tools/QuickJS-LICENSE.txt"
+          curl.exe --retry 3 -fsSL https://raw.githubusercontent.com/mingw-w64/mingw-w64/master/mingw-w64-libraries/winpthreads/COPYING -o "$tools/Winpthreads-LICENSE.txt"
+          & "$tools/yt-dlp.exe" --version
+          & "$tools/ffmpeg.exe" -version
+          & "$tools/ffprobe.exe" -version
+          Compress-Archive -Path packages/bundled/* -DestinationPath MoonVault-windows-x64-com-ferramentas.zip
+      - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: |
-            ${{ matrix.artifact }}.zip
-            ${{ matrix.artifact }}.tar.gz
+          name: MoonVault-windows-x64-sem-ferramentas
+          path: MoonVault-windows-x64-sem-ferramentas.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MoonVault-windows-x64-com-ferramentas
+          path: MoonVault-windows-x64-com-ferramentas.zip
+          if-no-files-found: error
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: MoonVault-*
+          pattern: MoonVault-windows-x64-*
           merge-multiple: true
-      - env:
+      - shell: pwsh
+        env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY"; then
-            gh release upload "$TAG" MoonVault-windows-x64.zip MoonVault-linux-x64.tar.gz --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "$TAG" MoonVault-windows-x64.zip MoonVault-linux-x64.tar.gz --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
-          fi
+          $artifacts = @('MoonVault-windows-x64-sem-ferramentas.zip', 'MoonVault-windows-x64-com-ferramentas.zip')
+          gh release view "$env:TAG" --repo "$env:GITHUB_REPOSITORY" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload "$env:TAG" $artifacts --repo "$env:GITHUB_REPOSITORY"
+          } else {
+            gh release create "$env:TAG" $artifacts --repo "$env:GITHUB_REPOSITORY" --verify-tag --generate-notes
+          }
+          exit $LASTEXITCODE

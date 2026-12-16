@@ -3,6 +3,7 @@ name = "moonvault"
 version = "3.1.0"
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/CTRL-Tito/MoonVault"
 
 [dependencies]
 async-channel = "2.5"
@@ -22,6 +23,10 @@ tokio = { version = "1", features = ["rt", "sync"] }
 unicode-segmentation = "1"
 url = "2"
 reqwest = { package = "zed-reqwest", version = "=0.12.15-zed", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows = { version = "0.61", features = ["Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

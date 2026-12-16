@@ -2,7 +2,7 @@ use std::{
     collections::VecDeque,
     env, fs,
     io::{self, BufRead, BufReader},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         Arc, Mutex,
@@ -322,6 +322,7 @@ pub enum Progress {
         eta: String,
     },
     Processing,
+    Trimming,
     Thumbnail(String),
     Log(Vec<String>),
 }
@@ -342,6 +343,16 @@ pub fn download(
     let output = job.destination(settings);
     fs::create_dir_all(output).map_err(|e| format!("Pasta de destino: {e}"))?;
     let output = std::path::absolute(output).map_err(|e| e.to_string())?;
+    let trim = section(&job.start_timestamp, &job.end_timestamp)?;
+    let staging = trim
+        .map(|_| {
+            tempfile::Builder::new()
+                .prefix(".moonvault-")
+                .tempdir_in(&output)
+        })
+        .transpose()
+        .map_err(|e| format!("Pasta temporária do recorte: {e}"))?;
+    let download_dir = staging.as_ref().map_or(output.as_path(), |dir| dir.path());
     let mut cmd = ytdlp(&job.url, settings, Some(job));
     cmd.args(["--no-playlist", "--newline", "--progress", "--progress-delta", "0.5",
         "--progress-template", "download:MOONVAULT_PROGRESS\t%(progress._percent_str)s\t%(progress._speed_str)s\t%(progress._eta_str)s",
@@ -356,7 +367,7 @@ pub fn download(
         cmd.arg("--ffmpeg-location").arg(ffmpeg);
     }
     cmd.arg("-P")
-        .arg(output)
+        .arg(download_dir)
         .arg("-o")
         .arg(output_name(&job.custom_filename));
     if job.no_overwrites {
@@ -431,12 +442,6 @@ pub fn download(
     }
     if job.save_description {
         cmd.arg("--write-description");
-    }
-    if let Some(section) = section(&job.start_timestamp, &job.end_timestamp)? {
-        cmd.args(["--download-sections", &section]);
-        if !job.fast_trim {
-            cmd.arg("--force-keyframes-at-cuts");
-        }
     }
     cmd.args(
         job.extra_args
@@ -515,8 +520,137 @@ pub fn download(
             "Nenhuma faixa de vídeo está disponível para este link.".into()
         }
     })?;
-    file.filter(|file| file.is_file())
-        .ok_or_else(|| "O yt-dlp terminou sem indicar um arquivo final.".into())
+    let file = file
+        .filter(|file| file.is_file())
+        .ok_or_else(|| "O yt-dlp terminou sem indicar um arquivo final.".to_string())?;
+    if let (Some(staging), Some((start, end))) = (staging, trim) {
+        return trim_download(
+            job,
+            control,
+            tx,
+            staging.path(),
+            &output,
+            &file,
+            (start, end),
+        );
+    }
+    Ok(file)
+}
+
+fn trim_download(
+    job: &Job,
+    control: &Control,
+    tx: &Sender<Progress>,
+    staging: &Path,
+    output: &Path,
+    file: &Path,
+    (start, end): (u64, Option<u64>),
+) -> Result<PathBuf, String> {
+    let name = file
+        .file_name()
+        .ok_or_else(|| "Arquivo de mídia inválido.".to_string())?;
+    if !fs::canonicalize(file)
+        .map_err(|e| e.to_string())?
+        .starts_with(fs::canonicalize(staging).map_err(|e| e.to_string())?)
+    {
+        return Err("O arquivo do recorte está fora da pasta temporária.".into());
+    }
+    let destination = output.join(name);
+    if job.no_overwrites && destination.is_file() {
+        return Ok(destination);
+    }
+    let extension = file
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .ok_or_else(|| "A mídia baixada não tem uma extensão reconhecível.".to_string())?;
+    let candidate = tempfile::Builder::new()
+        .prefix(".moonvault-cut-")
+        .suffix(&format!(".{extension}"))
+        .tempfile_in(output)
+        .map_err(|e| e.to_string())?
+        .into_temp_path();
+    let mut ffmpeg = command("ffmpeg");
+    ffmpeg
+        .args([
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "warning",
+            "-y",
+            "-ss",
+            &start.to_string(),
+        ])
+        .arg("-i")
+        .arg(file);
+    if let Some(end) = end {
+        ffmpeg.args(["-t", &(end - start).to_string()]);
+    }
+    // One input contains every track, so seeking and duration apply to both audio and video.
+    ffmpeg.args(["-map", "0", "-c", "copy"]);
+    if !job.fast_trim {
+        if !job.is_audio_only {
+            let codec = if extension == "webm" {
+                "libvpx-vp9"
+            } else {
+                "libx264"
+            };
+            ffmpeg.args(["-c:V", codec]);
+        }
+        let audio_codec = match extension {
+            "mp3" => "libmp3lame",
+            "webm" | "opus" => "libopus",
+            "flac" => "flac",
+            "wav" => "pcm_s16le",
+            _ => "aac",
+        };
+        ffmpeg.args(["-c:a", audio_codec, "-threads", "2"]);
+    }
+    ffmpeg.arg(candidate.as_os_str());
+    let _ = tx.try_send(Progress::Trimming);
+    let _ = tx.try_send(Progress::Log(vec![
+        "FFmpeg: recortando áudio e vídeo.".into(),
+    ]));
+    control
+        .run(ffmpeg, |line| {
+            if !line.is_empty() {
+                let _ = tx.try_send(Progress::Log(vec![format!("[FFmpeg] {line}")]));
+            }
+        })
+        .map_err(|error| format!("Falha no recorte: {error}"))?;
+
+    if fs::metadata(&candidate).map_err(|e| e.to_string())?.len() == 0 {
+        return Err("O intervalo do recorte não contém mídia.".into());
+    }
+    for entry in fs::read_dir(staging).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if entry.path() == file || !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+            continue;
+        }
+        let target = output.join(entry.file_name());
+        if job.no_overwrites {
+            let sidecar =
+                tempfile::TempPath::try_from_path(entry.path()).map_err(|e| e.to_string())?;
+            match sidecar.persist_noclobber(target) {
+                Ok(()) => {}
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        } else {
+            fs::rename(entry.path(), target).map_err(|e| e.to_string())?;
+        }
+    }
+    let published = if job.no_overwrites {
+        candidate.persist_noclobber(&destination)
+    } else {
+        candidate.persist(&destination)
+    };
+    match published {
+        Ok(()) => Ok(destination),
+        Err(error) if job.no_overwrites && error.error.kind() == io::ErrorKind::AlreadyExists => {
+            Ok(destination)
+        }
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn video_selector(format_id: &str, max_height: Option<u32>) -> String {
@@ -578,7 +712,7 @@ fn output_name(input: &str) -> String {
     }
 }
 
-pub fn section(start: &str, end: &str) -> Result<Option<String>, String> {
+pub fn section(start: &str, end: &str) -> Result<Option<(u64, Option<u64>)>, String> {
     fn seconds(value: &str) -> Option<u64> {
         let parts: Vec<_> = value
             .split(':')
@@ -610,10 +744,7 @@ pub fn section(start: &str, end: &str) -> Result<Option<String>, String> {
     if end.is_some_and(|end| end <= start) {
         return Err("O fim do corte precisa ser posterior ao início.".into());
     }
-    Ok(Some(format!(
-        "*{start}-{}",
-        end.map_or_else(|| "inf".into(), |value| value.to_string())
-    )))
+    Ok(Some((start, end)))
 }
 
 pub fn tool_output(name: &str, args: &[&str], control: &Control) -> Result<String, String> {
@@ -642,11 +773,8 @@ mod tests {
 
     #[test]
     fn validates_cut_sections_and_literal_output_names() {
-        assert_eq!(
-            section("01:23", "1:00:00").unwrap().as_deref(),
-            Some("*83-3600")
-        );
-        assert_eq!(section("4", "").unwrap().as_deref(), Some("*4-inf"));
+        assert_eq!(section("01:23", "1:00:00").unwrap(), Some((83, Some(3600))));
+        assert_eq!(section("4", "").unwrap(), Some((4, None)));
         assert!(section("1:99", "200").is_err());
         assert!(section("5", "4").is_err());
         assert_eq!(output_name("Meu 100%/vídeo"), "Meu 100%%_vídeo.%(ext)s");
@@ -742,10 +870,19 @@ mod tests {
         ));
         let (tx, _) = async_channel::bounded(32);
         let title = "Mídia 100% – São João à Noël, Łódź, İğdır";
-        for (video_format, audio_format, is_audio_only, extension, format_id, max_height) in [
-            ("mp4", "", false, "mp4", "missing-format", None),
-            ("mkv", "", false, "mkv", "", Some(16)),
-            ("mp4", "mp3", true, "mp3", "", None),
+        for (
+            video_format,
+            audio_format,
+            is_audio_only,
+            extension,
+            format_id,
+            max_height,
+            trimmed,
+        ) in [
+            ("mp4", "", false, "mp4", "missing-format", None, false),
+            ("mkv", "", false, "mkv", "", Some(16), false),
+            ("mp4", "mp3", true, "mp3", "", None, false),
+            ("mp4", "", false, "mp4", "", None, true),
         ] {
             let job = Job {
                 url: url.clone(),
@@ -754,8 +891,10 @@ mod tests {
                 is_audio_only,
                 format_id: format_id.into(),
                 max_height,
-                output_dir_override: folder.path().join(extension),
+                output_dir_override: folder.path().join(if trimmed { "cut" } else { extension }),
                 custom_filename: title.into(),
+                start_timestamp: if trimmed { "1".into() } else { String::new() },
+                end_timestamp: if trimmed { "2".into() } else { String::new() },
                 ..Job::default()
             };
             let path = download(&job, &settings, &Control::default(), &tx).unwrap();
@@ -772,6 +911,24 @@ mod tests {
             let streams = String::from_utf8_lossy(&output.stdout);
             assert!(streams.contains("codec_type=audio"));
             assert_eq!(streams.contains("codec_type=video"), !is_audio_only);
+            if trimmed {
+                for kind in ["video", "audio"] {
+                    let stream = streams
+                        .split("[STREAM]")
+                        .find(|block| block.contains(&format!("codec_type={kind}")))
+                        .unwrap();
+                    let duration = stream
+                        .lines()
+                        .find_map(|line| line.strip_prefix("duration="))
+                        .unwrap()
+                        .parse::<f64>()
+                        .unwrap();
+                    assert!(
+                        (0.90..=1.10).contains(&duration),
+                        "{kind} duration {duration}"
+                    );
+                }
+            }
         }
         drop(server);
     }

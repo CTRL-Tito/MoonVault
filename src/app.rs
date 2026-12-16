@@ -32,7 +32,11 @@ pub const PAGES: &[(Page, &str)] = &[
 
 pub enum JobStatus {
     Pending,
-    Downloading { percent: f32, details: String },
+    Downloading {
+        percent: f32,
+        details: String,
+        speed: String,
+    },
     Done(PathBuf),
     Failed(String),
     Cancelled,
@@ -71,6 +75,7 @@ pub struct MoonVault {
     pub history: Vec<History>,
     pub logs: VecDeque<String>,
     pub console: bool,
+    pub console_scroll: gpui::ScrollHandle,
     pub advanced: bool,
     pub format_picker: bool,
     pub queue_running: bool,
@@ -78,6 +83,7 @@ pub struct MoonVault {
     pub logo: Arc<Image>,
     pub wordmark: Arc<Image>,
     pub notice: String,
+    pub notice_file: Option<PathBuf>,
     pub error: bool,
     pub disk_label: String,
     pub tool_label: String,
@@ -89,6 +95,8 @@ pub struct MoonVault {
     next_id: usize,
     store: Store,
     storage_error: bool,
+    #[cfg(windows)]
+    notifications: Option<crate::notifications::Notifications>,
 }
 
 impl MoonVault {
@@ -129,6 +137,22 @@ impl MoonVault {
         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
             .detach();
         url.read(cx).focus_handle(cx).focus(window);
+        #[cfg(windows)]
+        let notifications =
+            crate::notifications::Notifications::install(window).map(|(native, receive)| {
+                let window = window.window_handle();
+                cx.spawn(async move |weak, cx| {
+                    while receive.recv().await.is_ok() {
+                        let _ = window.update(cx, |_, window, cx| {
+                            let _ =
+                                weak.update(cx, |app, cx| app.switch(Page::History, window, cx));
+                            window.activate_window();
+                        });
+                    }
+                })
+                .detach();
+                native
+            });
         let mut app = Self {
             page: Page::Downloader,
             draft,
@@ -147,6 +171,7 @@ impl MoonVault {
             history: data.history,
             logs: VecDeque::new(),
             console: false,
+            console_scroll: gpui::ScrollHandle::new(),
             advanced: false,
             format_picker: false,
             queue_running: false,
@@ -160,6 +185,7 @@ impl MoonVault {
                 include_bytes!("../logos/moonvault-name.png").to_vec(),
             )),
             notice,
+            notice_file: None,
             error: storage_error,
             disk_label: String::new(),
             tool_label: String::new(),
@@ -170,6 +196,8 @@ impl MoonVault {
             disk_request: 0,
             store,
             storage_error,
+            #[cfg(windows)]
+            notifications,
         };
         app.refresh_disk(cx);
         app
@@ -185,6 +213,7 @@ impl MoonVault {
 
     pub fn result(&mut self, message: impl Into<String>, error: bool) {
         self.notice = message.into();
+        self.notice_file = None;
         self.error = error;
     }
 
@@ -484,6 +513,7 @@ impl MoonVault {
         item.status = JobStatus::Downloading {
             percent: 0.,
             details: "Preparando…".into(),
+            speed: String::new(),
         };
         let job = item.job.clone();
         let settings = self.settings.clone();
@@ -538,13 +568,27 @@ impl MoonVault {
             } => {
                 item.status = JobStatus::Downloading {
                     percent,
-                    details: format!("{percent:.1}%  ·  {speed}  ·  ETA {eta}"),
+                    details: if eta == "NA" || eta.is_empty() {
+                        "Baixando…".into()
+                    } else {
+                        format!("Tempo restante: {eta}")
+                    },
+                    speed: if speed == "NA" || speed == "Unknown" {
+                        String::new()
+                    } else {
+                        speed
+                    },
                 };
             }
-            Progress::Processing => {
+            Progress::Processing | Progress::Trimming => {
                 item.status = JobStatus::Downloading {
                     percent: 100.,
-                    details: "Processando arquivo…".into(),
+                    details: if matches!(progress, Progress::Trimming) {
+                        "Recortando arquivo…".into()
+                    } else {
+                        "Processando arquivo…".into()
+                    },
+                    speed: String::new(),
                 }
             }
             Progress::Thumbnail(url) => item.job.thumbnail = Some(url),
@@ -589,19 +633,45 @@ impl MoonVault {
             }
             Err(error) => {
                 item.status = JobStatus::Failed(error.clone());
+                if item.job.save_history {
+                    let mut entry = History::completed(item.job.clone(), PathBuf::new());
+                    entry.failed = true;
+                    self.history.insert(0, entry);
+                    self.history.truncate(100);
+                }
                 (error, true, None)
             }
         };
-        if let Some(file) = file {
+        #[cfg(windows)]
+        let notification_body = if error {
+            format!("{} · {message}", item.job.title)
+        } else {
+            item.job.title.clone()
+        };
+        if let Some(file) = file.as_ref() {
             self.add_log(format!("#{} · Arquivo final: {}", id + 1, file.display()));
         }
         self.add_log(format!("#{} · {message}", id + 1));
         self.result(message, error);
+        self.notice_file = file;
+        #[cfg(windows)]
+        if self.settings.notifications && !cancelled {
+            if !self
+                .notifications
+                .as_ref()
+                .is_some_and(|native| native.show(!error, &notification_body))
+            {
+                self.add_log("O Windows não aceitou o aviso de notificação.".into());
+            }
+        }
         self.save(cx);
         self.pump_queue(cx);
     }
 
     pub fn add_log(&mut self, message: String) {
+        if self.console {
+            self.console_scroll.scroll_to_bottom();
+        }
         if self.logs.len() == 120 {
             self.logs.pop_front();
         }

@@ -22,6 +22,7 @@ pub struct Settings {
     pub preferred_audio_format: String,
     pub theme: String,
     pub save_history: bool,
+    pub notifications: bool,
 }
 
 impl Default for Settings {
@@ -49,6 +50,7 @@ impl Default for Settings {
             preferred_audio_format: "mp3".into(),
             theme: "default".into(),
             save_history: true,
+            notifications: true,
         }
     }
 }

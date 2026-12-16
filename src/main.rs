@@ -3,6 +3,8 @@
 mod app;
 mod icons;
 mod input;
+#[cfg(windows)]
+mod notifications;
 mod store;
 mod theme;
 mod ui;

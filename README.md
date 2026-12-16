@@ -4,23 +4,23 @@
   <img src="logos/moonvault-logo.png" alt="MoonVault" width="280">
 </p>
 
-MoonVault é um downloader de vídeo e áudio para desktop, escrito em Rust com [GPUI](https://gpui.rs/). O [yt-dlp](https://github.com/yt-dlp/yt-dlp) obtém os arquivos e o [FFmpeg](https://ffmpeg.org/) faz a conversão, a mesclagem e os cortes.
+O [MoonVault](https://github.com/CTRL-Tito/MoonVault) é um downloader de vídeo e áudio para desktop de [CTRL-Tito](https://github.com/CTRL-Tito), escrito em Rust com [GPUI](https://gpui.rs/). O [yt-dlp](https://github.com/yt-dlp/yt-dlp) obtém os arquivos e o [FFmpeg](https://ffmpeg.org/) faz a conversão, a mesclagem e os cortes.
 
 - Vídeo em MP4, WebM, MKV ou MOV e áudio em MP3, M4A, Opus, FLAC ou WAV.
 - Análise de links, seleção de qualidade e seleção de itens de uma playlist.
 - Fila persistente e histórico pesquisável, com opção para baixar novamente.
+- Velocidade e porcentagem de transferência. As notificações de conclusão e falha abrem o histórico quando clicadas e podem ser desativadas nas configurações.
 - Pasta e nome personalizados, cortes por tempo, legendas, capítulos, miniaturas e descrição.
 - Instrument Sans e Fira Code embutidas. Catppuccin Mocha, Rosé Pine Dawn, AMOLED, Nord, Everforest, Tokyo Night e modo Sistema.
 
 ## Executar
 
-As versões compiladas ficam nas [Releases do MoonVault](https://github.com/SiirMoon/MoonVault/releases). Extraia todo o pacote antes de executar. No Windows, abra `moonvault.exe`. No Linux, instale o pacote `ffmpeg` da sua distribuição e execute `./moonvault` em uma sessão gráfica com suporte a Vulkan.
+O GitHub Actions gera dois pacotes portáteis para Windows x64. Extraia o ZIP escolhido e abra `moonvault.exe`. [Releases do MoonVault](https://github.com/CTRL-Tito/MoonVault/releases)
 
-Para compilar, instale o Rust estável. No Windows, use o toolchain MSVC, Visual Studio Build Tools com a carga de trabalho **Desenvolvimento para desktop com C++** e um Windows SDK com `fxc.exe`. No Ubuntu 24.04, instale as bibliotecas usadas pelo GPUI.
+- **Com ferramentas** inclui yt-dlp, FFmpeg, ffprobe e QuickJS.
+- **Sem ferramentas** usa as ferramentas que você instalar em `bin/` ao lado do executável ou disponibilizar no `PATH`.
 
-```sh
-sudo apt install build-essential pkg-config libfontconfig1-dev libfreetype6-dev   libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev   libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan1
-```
+Para compilar no Windows, instale o Rust estável com o toolchain MSVC, Visual Studio Build Tools com a carga de trabalho **Desenvolvimento para desktop com C++** e um Windows SDK com `fxc.exe`.
 
 ```sh
 cargo run --locked --release
