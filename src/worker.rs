@@ -16,7 +16,10 @@ use command_group::{CommandGroup, GroupChild};
 use serde::Deserialize;
 use url::Url;
 
-use crate::store::{AUDIO_FORMATS, Job, Settings, VIDEO_FORMATS};
+use crate::{
+    language::{Language, Text, message},
+    store::{AUDIO_FORMATS, Job, Settings, VIDEO_FORMATS},
+};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -77,7 +80,7 @@ impl Control {
         self.0.cancelled.load(Ordering::Acquire)
     }
 
-    fn run(&self, mut command: Command, mut line: impl FnMut(&str)) -> Result<(), String> {
+    fn run(&self, mut command: Command, mut line: impl FnMut(&str)) -> Result<(), Text> {
         let (reader, writer) = os_pipe::pipe().map_err(|e| e.to_string())?;
         command
             .stdout(writer.try_clone().map_err(|e| e.to_string())?)
@@ -85,7 +88,7 @@ impl Control {
         {
             let mut child = self.0.child.lock().expect("child lock");
             if self.cancelled() {
-                return Err("Cancelado".into());
+                return Err(Text::new("Cancelado", "Canceled"));
             }
             let mut group = command.group();
             // The group builder replaces Command's creation flags when it spawns on Windows.
@@ -93,12 +96,13 @@ impl Control {
             group.creation_flags(CREATE_NO_WINDOW).kill_on_drop(true);
             *child = Some(group.spawn().map_err(|e| {
                 if e.kind() == io::ErrorKind::NotFound {
-                    format!(
+                    message!(
                         "{} não encontrado. Confira o PATH ou a pasta bin.",
+                        "{} was not found. Check the PATH or the bin folder.",
                         command.get_program().to_string_lossy()
                     )
                 } else {
-                    e.to_string()
+                    e.to_string().into()
                 }
             })?);
         }
@@ -135,13 +139,16 @@ impl Control {
             .expect("spawned process");
         let status = child.wait().map_err(|e| e.to_string())?;
         if self.cancelled() {
-            Err("Cancelado".into())
+            Err(Text::new("Cancelado", "Canceled"))
         } else if status.success() {
             Ok(())
         } else if last_error.is_empty() {
-            Err(format!("O processo terminou com {status}."))
+            Err(message!(
+                "O processo terminou com {status}.",
+                "The process ended with {status}."
+            ))
         } else {
-            Err(last_error)
+            Err(last_error.into())
         }
     }
 }
@@ -271,7 +278,7 @@ pub fn analyze(
     playlist: bool,
     settings: &Settings,
     control: &Control,
-) -> Result<Analysis, String> {
+) -> Result<Analysis, Text> {
     let mut cmd = ytdlp(url, settings, None);
     // Extraction should still succeed when the default download selector finds no match.
     cmd.args(["--dump-json", "--no-warnings", "--ignore-no-formats-error"]);
@@ -301,9 +308,12 @@ pub fn analyze(
         return Ok(Analysis::Playlist(entries));
     }
     result?;
-    media
-        .map(Analysis::Media)
-        .ok_or_else(|| "Nenhuma mídia encontrada neste link.".into())
+    media.map(Analysis::Media).ok_or_else(|| {
+        Text::new(
+            "Nenhuma mídia encontrada neste link.",
+            "No media found at this link.",
+        )
+    })
 }
 
 impl Entry {
@@ -324,7 +334,7 @@ pub enum Progress {
     Processing,
     Trimming,
     Thumbnail(String),
-    Log(Vec<String>),
+    Log(Vec<Text>),
 }
 
 const FILE_PREFIX: &str = "MOONVAULT_FILE\t";
@@ -336,12 +346,16 @@ pub fn download(
     settings: &Settings,
     control: &Control,
     tx: &Sender<Progress>,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, Text> {
     if web_url(&job.url).is_none() {
-        return Err("Use um link HTTP ou HTTPS válido.".into());
+        return Err(Text::new(
+            "Use um link HTTP ou HTTPS válido.",
+            "Use a valid HTTP or HTTPS link.",
+        ));
     }
     let output = job.destination(settings);
-    fs::create_dir_all(output).map_err(|e| format!("Pasta de destino: {e}"))?;
+    fs::create_dir_all(output)
+        .map_err(|e| message!("Pasta de destino: {e}", "Destination folder: {e}"))?;
     let output = std::path::absolute(output).map_err(|e| e.to_string())?;
     let trim = section(&job.start_timestamp, &job.end_timestamp)?;
     let staging = trim
@@ -351,7 +365,12 @@ pub fn download(
                 .tempdir_in(&output)
         })
         .transpose()
-        .map_err(|e| format!("Pasta temporária do recorte: {e}"))?;
+        .map_err(|e| {
+            message!(
+                "Pasta temporária do recorte: {e}",
+                "Temporary trim folder: {e}"
+            )
+        })?;
     let download_dir = staging.as_ref().map_or(output.as_path(), |dir| dir.path());
     let mut cmd = ytdlp(&job.url, settings, Some(job));
     cmd.args(["--no-playlist", "--newline", "--progress", "--progress-delta", "0.5",
@@ -476,8 +495,9 @@ pub fn download(
                     || (percent >= 100. && reported_percent < 100.)
                 {
                     reported_percent = percent;
-                    let _ = tx.try_send(Progress::Log(vec![format!(
-                        "Transferência: {percent:.1}% · {speed} · ETA {eta}"
+                    let _ = tx.try_send(Progress::Log(vec![message!(
+                        "Transferência: {percent:.1}% · {speed} · ETA {eta}",
+                        "Transfer: {percent:.1}% · {speed} · ETA {eta}"
                     )]));
                 }
                 let _ = tx.try_send(Progress::Download {
@@ -497,7 +517,7 @@ pub fn download(
             if pending.len() == 12 {
                 pending.pop_front();
             }
-            pending.push_back(line.chars().take(1200).collect());
+            pending.push_back(line.chars().take(1200).collect::<String>().into());
             if last_log.elapsed() >= Duration::from_millis(500) {
                 let _ = tx.try_send(Progress::Log(pending.drain(..).collect()));
                 last_log = Instant::now();
@@ -508,21 +528,27 @@ pub fn download(
         let _ = tx.try_send(Progress::Log(pending.into()));
     }
     result.map_err(|error| {
-        if !error.to_ascii_lowercase().contains("requested format is not available") {
+        if !error.get(Language::English).to_ascii_lowercase().contains("requested format is not available") {
             return error;
         }
         if is_youtube(&job.url) {
-            return "O YouTube não forneceu uma faixa compatível. Confira o yt-dlp e o runtime JavaScript em Configurações → Ferramentas.".into();
+            return Text::new(
+                "O YouTube não forneceu uma faixa compatível. Confira o yt-dlp e o runtime JavaScript em Configurações → Ferramentas.",
+                "YouTube did not provide a compatible track. Check yt-dlp and the JavaScript runtime in Settings → Tools.",
+            );
         }
         if job.is_audio_only {
-            "Nenhuma faixa de áudio está disponível para este link.".into()
+            Text::new("Nenhuma faixa de áudio está disponível para este link.", "No audio track is available at this link.")
         } else {
-            "Nenhuma faixa de vídeo está disponível para este link.".into()
+            Text::new("Nenhuma faixa de vídeo está disponível para este link.", "No video track is available at this link.")
         }
     })?;
-    let file = file
-        .filter(|file| file.is_file())
-        .ok_or_else(|| "O yt-dlp terminou sem indicar um arquivo final.".to_string())?;
+    let file = file.filter(|file| file.is_file()).ok_or_else(|| {
+        Text::new(
+            "O yt-dlp terminou sem indicar um arquivo final.",
+            "yt-dlp finished without reporting an output file.",
+        )
+    })?;
     if let (Some(staging), Some((start, end))) = (staging, trim) {
         return trim_download(
             job,
@@ -545,15 +571,18 @@ fn trim_download(
     output: &Path,
     file: &Path,
     (start, end): (u64, Option<u64>),
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, Text> {
     let name = file
         .file_name()
-        .ok_or_else(|| "Arquivo de mídia inválido.".to_string())?;
+        .ok_or_else(|| Text::new("Arquivo de mídia inválido.", "Invalid media file."))?;
     if !fs::canonicalize(file)
         .map_err(|e| e.to_string())?
         .starts_with(fs::canonicalize(staging).map_err(|e| e.to_string())?)
     {
-        return Err("O arquivo do recorte está fora da pasta temporária.".into());
+        return Err(Text::new(
+            "O arquivo do recorte está fora da pasta temporária.",
+            "The trim input is outside the temporary folder.",
+        ));
     }
     let destination = output.join(name);
     if job.no_overwrites && destination.is_file() {
@@ -562,7 +591,12 @@ fn trim_download(
     let extension = file
         .extension()
         .and_then(|ext| ext.to_str())
-        .ok_or_else(|| "A mídia baixada não tem uma extensão reconhecível.".to_string())?;
+        .ok_or_else(|| {
+            Text::new(
+                "A mídia baixada não tem uma extensão reconhecível.",
+                "The downloaded media has no recognizable extension.",
+            )
+        })?;
     let candidate = tempfile::Builder::new()
         .prefix(".moonvault-cut-")
         .suffix(&format!(".{extension}"))
@@ -607,19 +641,28 @@ fn trim_download(
     }
     ffmpeg.arg(candidate.as_os_str());
     let _ = tx.try_send(Progress::Trimming);
-    let _ = tx.try_send(Progress::Log(vec![
-        "FFmpeg: recortando áudio e vídeo.".into(),
-    ]));
+    let _ = tx.try_send(Progress::Log(vec![Text::new(
+        "FFmpeg: recortando áudio e vídeo.",
+        "FFmpeg: trimming audio and video.",
+    )]));
     control
         .run(ffmpeg, |line| {
             if !line.is_empty() {
-                let _ = tx.try_send(Progress::Log(vec![format!("[FFmpeg] {line}")]));
+                let _ = tx.try_send(Progress::Log(vec![format!("[FFmpeg] {line}").into()]));
             }
         })
-        .map_err(|error| format!("Falha no recorte: {error}"))?;
+        .map_err(|error| {
+            Text::new(
+                format!("Falha no recorte: {}", error.get(Language::Portuguese)),
+                format!("Trim failed: {}", error.get(Language::English)),
+            )
+        })?;
 
     if fs::metadata(&candidate).map_err(|e| e.to_string())?.len() == 0 {
-        return Err("O intervalo do recorte não contém mídia.".into());
+        return Err(Text::new(
+            "O intervalo do recorte não contém mídia.",
+            "The trim range contains no media.",
+        ));
     }
     for entry in fs::read_dir(staging).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -633,7 +676,7 @@ fn trim_download(
             match sidecar.persist_noclobber(target) {
                 Ok(()) => {}
                 Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.to_string()),
+                Err(error) => return Err(error.to_string().into()),
             }
         } else {
             fs::rename(entry.path(), target).map_err(|e| e.to_string())?;
@@ -649,7 +692,7 @@ fn trim_download(
         Err(error) if job.no_overwrites && error.error.kind() == io::ErrorKind::AlreadyExists => {
             Ok(destination)
         }
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(error.to_string().into()),
     }
 }
 
@@ -712,7 +755,7 @@ fn output_name(input: &str) -> String {
     }
 }
 
-pub fn section(start: &str, end: &str) -> Result<Option<(u64, Option<u64>)>, String> {
+pub fn section(start: &str, end: &str) -> Result<Option<(u64, Option<u64>)>, Text> {
     fn seconds(value: &str) -> Option<u64> {
         let parts: Vec<_> = value
             .split(':')
@@ -730,7 +773,12 @@ pub fn section(start: &str, end: &str) -> Result<Option<(u64, Option<u64>)>, Str
     if start.is_empty() && end.is_empty() {
         return Ok(None);
     }
-    let invalid = || "Use segundos inteiros ou HH:MM:SS para cortar o vídeo.".to_string();
+    let invalid = || {
+        Text::new(
+            "Use segundos inteiros ou HH:MM:SS para cortar o vídeo.",
+            "Use whole seconds or HH:MM:SS to trim the video.",
+        )
+    };
     let start = if start.is_empty() {
         0
     } else {
@@ -742,12 +790,15 @@ pub fn section(start: &str, end: &str) -> Result<Option<(u64, Option<u64>)>, Str
         Some(seconds(end).ok_or_else(invalid)?)
     };
     if end.is_some_and(|end| end <= start) {
-        return Err("O fim do corte precisa ser posterior ao início.".into());
+        return Err(Text::new(
+            "O fim do corte precisa ser posterior ao início.",
+            "The trim end must be after the start.",
+        ));
     }
     Ok(Some((start, end)))
 }
 
-pub fn tool_output(name: &str, args: &[&str], control: &Control) -> Result<String, String> {
+pub fn tool_output(name: &str, args: &[&str], control: &Control) -> Result<String, Text> {
     let mut cmd = command(name);
     cmd.args(args);
     let mut tail = VecDeque::new();
@@ -807,7 +858,7 @@ mod tests {
         let mut output = Vec::new();
         Control::default()
             .run(cmd, |line| output.push(line.to_owned()))
-            .unwrap_or_else(|error| panic!("{error}: {output:?}"));
+            .unwrap_or_else(|error| panic!("{}: {output:?}", error.get(Language::English)));
         assert!(output.iter().any(|line| line == "No console"));
     }
 

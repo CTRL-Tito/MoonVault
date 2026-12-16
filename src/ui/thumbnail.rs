@@ -1,20 +1,13 @@
-use std::{
-    future::pending,
-    io::Cursor,
-    sync::{Arc, OnceLock},
-};
+use std::{io::Cursor, sync::Arc};
 
 use gpui::{
     App, Asset, Div, IntoElement, ObjectFit, ParentElement, RenderImage, Styled, StyledImage, div,
     img, px, rgb,
 };
 use image::{Frame, ImageReader, Limits};
-use tokio::{
-    runtime::{Builder, Handle},
-    sync::Semaphore,
-};
+use tokio::sync::Semaphore;
 
-use crate::{theme::Theme, worker::web_url};
+use crate::{network, theme::Theme, worker::web_url};
 
 use super::icon;
 
@@ -28,7 +21,7 @@ impl Asset for Thumbnail {
 
     fn load(url: String, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
         async move {
-            let data = network().as_ref()?.spawn(fetch(url)).await.ok()??;
+            let data = network::runtime()?.spawn(fetch(url)).await.ok()??;
             let mut reader = ImageReader::new(Cursor::new(data))
                 .with_guessed_format()
                 .ok()?;
@@ -46,32 +39,10 @@ impl Asset for Thumbnail {
     }
 }
 
-fn network() -> &'static Option<Handle> {
-    static NETWORK: OnceLock<Option<Handle>> = OnceLock::new();
-    NETWORK.get_or_init(|| {
-        let runtime = Builder::new_current_thread().enable_all().build().ok()?;
-        let handle = runtime.handle().clone();
-        std::thread::Builder::new()
-            .name("miniaturas".into())
-            .spawn(move || runtime.block_on(pending::<()>()))
-            .ok()?;
-        Some(handle)
-    })
-}
-
 async fn fetch(url: String) -> Option<Vec<u8>> {
-    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
     static REQUESTS: Semaphore = Semaphore::const_new(4);
     let _permit = REQUESTS.acquire().await.ok()?;
-    let client = CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(8))
-                .user_agent("MoonVault")
-                .build()
-                .ok()
-        })
-        .as_ref()?;
+    let client = network::client()?;
     let mut response = client.get(url).send().await.ok()?.error_for_status().ok()?;
     if response
         .content_length()

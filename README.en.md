@@ -111,6 +111,8 @@ Preferences, the queue, and download history, when enabled, are stored on your c
 
 yt-dlp connects to websites to look up and download media, and the app fetches thumbnails from their hosts when available. If a site requires sign-in, you can select a `cookies.txt` file or a browser under **Configurações → Autenticação** (Settings → Authentication). yt-dlp reads the cookies to authenticate the request. External services handle these requests according to their own policies.
 
+On startup on Windows, MoonVault checks the public GitHub API for a newer release. The request contains no media links, download history, or authentication data.
+
 ## Responsibility for downloaded content
 
 I take no responsibility for the content individual users choose to download. I have no access to downloaded files and no way to block downloads. MoonVault users are responsible for obtaining any necessary permissions and complying with copyright rules, the services' terms, and applicable law.

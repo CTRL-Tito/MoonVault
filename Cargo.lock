@@ -3242,6 +3242,7 @@ dependencies = [
  "open",
  "os_pipe",
  "raw-window-handle",
+ "semver",
  "serde",
  "serde_json",
  "shlex 1.3.0",

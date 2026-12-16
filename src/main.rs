@@ -3,8 +3,11 @@
 mod app;
 mod icons;
 mod input;
+mod language;
+mod network;
 #[cfg(windows)]
 mod notifications;
+mod releases;
 mod store;
 mod theme;
 mod ui;
@@ -18,6 +21,7 @@ fn main() {
     Application::new()
         .with_assets(icons::Icons)
         .run(|cx: &mut App| {
+            let language = language::Language::system();
             let fonts = [
                 include_bytes!("../assets/fonts/InstrumentSans.ttf").as_slice(),
                 include_bytes!("../assets/fonts/FiraCode.ttf").as_slice(),
@@ -26,7 +30,13 @@ fn main() {
                 .text_system()
                 .add_fonts(fonts.into_iter().map(Cow::Borrowed).collect())
             {
-                eprintln!("Falha ao carregar as fontes do MoonVault: {error}");
+                eprintln!(
+                    "{}: {error}",
+                    language.text(
+                        "Falha ao carregar as fontes do MoonVault",
+                        "Could not load MoonVault fonts",
+                    )
+                );
             }
             input::bind_keys(cx);
             cx.on_window_closed(|cx| {
@@ -53,15 +63,21 @@ fn main() {
                     window.set_window_title("MoonVault");
                     let app = cx.new(|cx| app::MoonVault::new(window, cx));
                     let weak = app.downgrade();
-                    window.on_window_should_close(cx, move |_, cx| {
-                        let _ = weak.update(cx, |app, _| app.cancel_processes());
-                        true
+                    window.on_window_should_close(cx, move |window, cx| {
+                        weak.update(cx, |app, cx| app.request_close(window, cx))
+                            .unwrap_or(true)
                     });
                     app
                 },
             );
             if let Err(error) = result {
-                eprintln!("Não foi possível abrir o MoonVault: {error}");
+                eprintln!(
+                    "{}: {error}",
+                    language.text(
+                        "Não foi possível abrir o MoonVault",
+                        "Could not open MoonVault"
+                    )
+                );
                 cx.quit();
             } else {
                 cx.activate(true);

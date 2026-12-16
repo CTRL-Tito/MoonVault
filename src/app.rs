@@ -5,11 +5,16 @@ use std::{
     thread,
 };
 
-use gpui::{AppContext, Context, Entity, Focusable, Image, ImageFormat, PathPromptOptions, Window};
+use gpui::{
+    AppContext, Context, Entity, FocusHandle, Focusable, Image, ImageFormat, PathPromptOptions,
+    Window,
+};
 
 use crate::{
     input::TextInput,
-    store::{History, Job, Settings, State, Store},
+    language::{Language, LanguageSetting, Text, message},
+    releases,
+    store::{ActiveDownloadClose, History, Job, Settings, State, Store},
     worker::{self, Analysis, Control, Entry, Media, Progress},
 };
 
@@ -22,23 +27,23 @@ pub enum Page {
     About,
 }
 
-pub const PAGES: &[(Page, &str)] = &[
-    (Page::Downloader, "Baixar"),
-    (Page::Queue, "Fila"),
-    (Page::History, "Histórico"),
-    (Page::Settings, "Configurações"),
-    (Page::About, "Sobre"),
+pub const PAGES: &[(Page, (&str, &str))] = &[
+    (Page::Downloader, ("Baixar", "Download")),
+    (Page::Queue, ("Fila", "Queue")),
+    (Page::History, ("Histórico", "History")),
+    (Page::Settings, ("Configurações", "Settings")),
+    (Page::About, ("Sobre", "About")),
 ];
 
 pub enum JobStatus {
     Pending,
     Downloading {
         percent: f32,
-        details: String,
+        details: Text,
         speed: String,
     },
     Done(PathBuf),
-    Failed(String),
+    Failed(Text),
     Cancelled,
 }
 
@@ -61,6 +66,7 @@ pub enum Folder {
 pub struct MoonVault {
     pub page: Page,
     pub settings: Settings,
+    pub language: Language,
     pub draft: Job,
     pub url: Entity<TextInput>,
     pub filename: Entity<TextInput>,
@@ -73,7 +79,7 @@ pub struct MoonVault {
     pub playlist: Vec<(Entry, bool)>,
     pub queue: Vec<QueueItem>,
     pub history: Vec<History>,
-    pub logs: VecDeque<String>,
+    pub logs: VecDeque<Text>,
     pub console: bool,
     pub console_scroll: gpui::ScrollHandle,
     pub advanced: bool,
@@ -82,13 +88,16 @@ pub struct MoonVault {
     pub sidebar_collapsed: bool,
     pub logo: Arc<Image>,
     pub wordmark: Arc<Image>,
-    pub notice: String,
+    pub notice: Text,
     pub notice_file: Option<PathBuf>,
     pub error: bool,
-    pub disk_label: String,
-    pub tool_label: String,
+    pub disk_label: Text,
+    pub tool_label: Text,
     pub pending_analysis: Option<Control>,
     pub pending_tool: Option<Control>,
+    pub available_update: Option<releases::Update>,
+    pub close_confirmation: Option<bool>,
+    pub dialog_buttons: [FocusHandle; 3],
     analysis_url: String,
     pub analyzed_url: String,
     disk_request: u64,
@@ -103,14 +112,18 @@ impl MoonVault {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = Store::new();
         let (data, notice) = match store.load() {
-            Ok(data) => (data, String::new()),
+            Ok(data) => (data, Text::default()),
             Err(error) => (
                 State::default(),
-                format!("Falha ao ler os dados locais: {error}"),
+                message!(
+                    "Falha ao ler os dados locais: {error}",
+                    "Could not read local data: {error}"
+                ),
             ),
         };
         let storage_error = !notice.is_empty();
         let mut settings = data.settings;
+        let language = settings.language.resolve();
         settings.max_concurrent = settings.max_concurrent.clamp(1, 5);
         let draft = Job {
             video_format: settings.preferred_video_format.clone(),
@@ -130,8 +143,15 @@ impl MoonVault {
                 requested: false,
             })
             .collect();
-        let url = cx.new(|cx| TextInput::new("Cole o link de um vídeo ou playlist", cx));
-        let search = cx.new(|cx| TextInput::new("Buscar por título ou URL", cx));
+        let input = |cx: &mut Context<Self>, portuguese, english| {
+            cx.new(|cx| TextInput::new(Text::new(portuguese, english), language, cx))
+        };
+        let url = input(
+            cx,
+            "Cole o link de um vídeo ou playlist",
+            "Paste a video or playlist link",
+        );
+        let search = input(cx, "Buscar por título ou URL", "Search by title or URL");
         cx.observe(&url, |_, _, cx| cx.notify()).detach();
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
@@ -157,13 +177,22 @@ impl MoonVault {
             page: Page::Downloader,
             draft,
             settings,
+            language,
             url,
             search,
-            filename: cx.new(|cx| TextInput::new("Nome do arquivo (opcional)", cx)),
-            start: cx.new(|cx| TextInput::new("Início · 00:00:00", cx)),
-            end: cx.new(|cx| TextInput::new("Fim · 00:00:00", cx)),
-            languages: cx.new(|cx| TextInput::new("Idiomas das legendas · pt.*,en.*", cx)),
-            extra_args: cx.new(|cx| TextInput::new("Argumentos do yt-dlp (opcional)", cx)),
+            filename: input(cx, "Nome do arquivo (opcional)", "File name (optional)"),
+            start: input(cx, "Início · 00:00:00", "Start · 00:00:00"),
+            end: input(cx, "Fim · 00:00:00", "End · 00:00:00"),
+            languages: input(
+                cx,
+                "Idiomas das legendas · pt.*,en.*",
+                "Subtitle languages · pt.*,en.*",
+            ),
+            extra_args: input(
+                cx,
+                "Argumentos do yt-dlp (opcional)",
+                "yt-dlp arguments (optional)",
+            ),
             media: None,
             playlist: Vec::new(),
             next_id: queue.len(),
@@ -187,10 +216,13 @@ impl MoonVault {
             notice,
             notice_file: None,
             error: storage_error,
-            disk_label: String::new(),
-            tool_label: String::new(),
+            disk_label: Text::default(),
+            tool_label: Text::default(),
             pending_analysis: None,
             pending_tool: None,
+            available_update: None,
+            close_confirmation: None,
+            dialog_buttons: std::array::from_fn(|_| cx.focus_handle()),
             analysis_url: String::new(),
             analyzed_url: String::new(),
             disk_request: 0,
@@ -200,6 +232,21 @@ impl MoonVault {
             notifications,
         };
         app.refresh_disk(cx);
+        let window_handle = window.window_handle();
+        cx.spawn(async move |weak, cx| {
+            if let Some(update) = releases::check().await {
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        app.available_update = Some(update);
+                        if app.close_confirmation.is_none() {
+                            window.focus(&app.dialog_buttons[0]);
+                        }
+                        cx.notify();
+                    });
+                });
+            }
+        })
+        .detach();
         app
     }
 
@@ -211,7 +258,27 @@ impl MoonVault {
         cx.notify();
     }
 
-    pub fn result(&mut self, message: impl Into<String>, error: bool) {
+    pub fn set_language(&mut self, setting: LanguageSetting, cx: &mut Context<Self>) {
+        self.settings.language = setting;
+        let language = setting.resolve();
+        if self.language != language {
+            self.language = language;
+            for input in [
+                &self.url,
+                &self.search,
+                &self.filename,
+                &self.start,
+                &self.end,
+                &self.languages,
+                &self.extra_args,
+            ] {
+                input.update(cx, |input, cx| input.set_language(language, cx));
+            }
+        }
+        self.save(cx);
+    }
+
+    pub fn result(&mut self, message: impl Into<Text>, error: bool) {
         self.notice = message.into();
         self.notice_file = None;
         self.error = error;
@@ -220,7 +287,10 @@ impl MoonVault {
     pub fn save(&mut self, cx: &mut Context<Self>) {
         if self.storage_error {
             self.result(
-                "Dados locais indisponíveis. As alterações desta sessão não foram gravadas.",
+                Text::new(
+                    "Dados locais indisponíveis. As alterações desta sessão não foram gravadas.",
+                    "Local data is unavailable. Changes from this session were not saved.",
+                ),
                 true,
             );
         } else {
@@ -240,7 +310,13 @@ impl MoonVault {
                 history: self.history.clone(),
             };
             if let Err(error) = self.store.save(snapshot) {
-                self.result(format!("Falha ao salvar os dados locais: {error}"), true);
+                self.result(
+                    message!(
+                        "Falha ao salvar os dados locais: {error}",
+                        "Could not save local data: {error}"
+                    ),
+                    true,
+                );
             }
         }
         cx.notify();
@@ -249,7 +325,7 @@ impl MoonVault {
     pub fn refresh_disk(&mut self, cx: &mut Context<Self>) {
         self.disk_request += 1;
         let request_id = self.disk_request;
-        self.disk_label.clear();
+        self.disk_label = Text::default();
         let path = self.draft.destination(&self.settings).to_owned();
         let (send, receive) = async_channel::bounded(1);
         thread::spawn(move || {
@@ -263,7 +339,8 @@ impl MoonVault {
             if let Ok(Some(bytes)) = receive.recv().await {
                 let _ = weak.update(cx, |app, cx| {
                     if app.disk_request == request_id {
-                        app.disk_label = format!("{:.1} GiB livres", bytes as f64 / 1_073_741_824.);
+                        let gib = bytes as f64 / 1_073_741_824.;
+                        app.disk_label = message!("{gib:.1} GiB livres", "{gib:.1} GiB free");
                         cx.notify();
                     }
                 });
@@ -279,9 +356,13 @@ impl MoonVault {
             directories: !files,
             multiple: false,
             prompt: Some(if files {
-                "Selecionar cookies.txt".into()
+                self.language
+                    .text("Selecionar cookies.txt", "Select cookies.txt")
+                    .into()
             } else {
-                "Selecionar pasta".into()
+                self.language
+                    .text("Selecionar pasta", "Select folder")
+                    .into()
             }),
         });
         cx.spawn(async move |weak, cx| {
@@ -324,7 +405,13 @@ impl MoonVault {
         }
         let url = self.url.read(cx).text().trim().to_owned();
         if worker::web_url(&url).is_none() {
-            self.result("Cole um link HTTP ou HTTPS válido.", true);
+            self.result(
+                Text::new(
+                    "Cole um link HTTP ou HTTPS válido.",
+                    "Paste a valid HTTP or HTTPS link.",
+                ),
+                true,
+            );
             cx.notify();
             return;
         }
@@ -334,7 +421,7 @@ impl MoonVault {
         self.draft.max_height = None;
         self.analysis_url.clone_from(&url);
         self.analyzed_url.clear();
-        self.result("", false);
+        self.result(Text::default(), false);
         let control = Control::default();
         self.pending_analysis = Some(control.clone());
         let settings = self.settings.clone();
@@ -350,7 +437,7 @@ impl MoonVault {
             let _ = weak.update(cx, |app, cx| {
                 app.pending_analysis = None;
                 if cancelled {
-                    app.result("Análise cancelada.", false);
+                    app.result(Text::new("Análise cancelada.", "Analysis canceled."), false);
                 } else if app.url.read(cx).text().trim() == app.analysis_url {
                     match result {
                         Ok(Analysis::Media(mut media)) => {
@@ -379,7 +466,13 @@ impl MoonVault {
     pub fn stage(&mut self, start_now: bool, cx: &mut Context<Self>) {
         let url = self.url.read(cx).text().trim().to_owned();
         if worker::web_url(&url).is_none() {
-            self.result("Cole um link HTTP ou HTTPS válido.", true);
+            self.result(
+                Text::new(
+                    "Cole um link HTTP ou HTTPS válido.",
+                    "Paste a valid HTTP or HTTPS link.",
+                ),
+                true,
+            );
             cx.notify();
             return;
         }
@@ -397,7 +490,13 @@ impl MoonVault {
             .map(str::to_owned)
             .collect();
         let Some(extra_args) = shlex::split(self.extra_args.read(cx).text()) else {
-            self.result("Confira as aspas nos argumentos do yt-dlp.", true);
+            self.result(
+                Text::new(
+                    "Confira as aspas nos argumentos do yt-dlp.",
+                    "Check the quotation marks in the yt-dlp arguments.",
+                ),
+                true,
+            );
             cx.notify();
             return;
         };
@@ -440,7 +539,13 @@ impl MoonVault {
             }]
         };
         if jobs.is_empty() {
-            self.result("Selecione pelo menos um item da playlist.", true);
+            self.result(
+                Text::new(
+                    "Selecione pelo menos um item da playlist.",
+                    "Select at least one playlist item.",
+                ),
+                true,
+            );
             cx.notify();
             return;
         }
@@ -461,11 +566,14 @@ impl MoonVault {
         }
         self.result(
             if start_now {
-                "Download solicitado.".into()
+                Text::new("Download solicitado.", "Download requested.")
             } else if count == 1 {
-                "Item adicionado à fila.".into()
+                Text::new("Item adicionado à fila.", "Item added to the queue.")
             } else {
-                format!("{count} itens adicionados à fila.")
+                message!(
+                    "{count} itens adicionados à fila.",
+                    "{count} items added to the queue."
+                )
             },
             false,
         );
@@ -512,7 +620,7 @@ impl MoonVault {
         item.requested = false;
         item.status = JobStatus::Downloading {
             percent: 0.,
-            details: "Preparando…".into(),
+            details: Text::new("Preparando…", "Preparing…"),
             speed: String::new(),
         };
         let job = item.job.clone();
@@ -522,14 +630,17 @@ impl MoonVault {
         } else {
             &job.video_format
         };
-        self.add_log(format!(
+        let format = format.to_uppercase();
+        self.add_log(message!(
             "#{} · Iniciando {} ({})",
+            "#{} · Starting {} ({})",
             id + 1,
             job.title,
-            format.to_uppercase()
+            format
         ));
-        self.add_log(format!(
+        self.add_log(message!(
             "#{} · Destino: {}",
+            "#{} · Destination: {}",
             id + 1,
             job.destination(&settings).display()
         ));
@@ -569,9 +680,9 @@ impl MoonVault {
                 item.status = JobStatus::Downloading {
                     percent,
                     details: if eta == "NA" || eta.is_empty() {
-                        "Baixando…".into()
+                        Text::new("Baixando…", "Downloading…")
                     } else {
-                        format!("Tempo restante: {eta}")
+                        message!("Tempo restante: {eta}", "Time remaining: {eta}")
                     },
                     speed: if speed == "NA" || speed == "Unknown" {
                         String::new()
@@ -584,9 +695,9 @@ impl MoonVault {
                 item.status = JobStatus::Downloading {
                     percent: 100.,
                     details: if matches!(progress, Progress::Trimming) {
-                        "Recortando arquivo…".into()
+                        Text::new("Recortando arquivo…", "Trimming file…")
                     } else {
-                        "Processando arquivo…".into()
+                        Text::new("Processando arquivo…", "Processing file…")
                     },
                     speed: String::new(),
                 }
@@ -594,7 +705,7 @@ impl MoonVault {
             Progress::Thumbnail(url) => item.job.thumbnail = Some(url),
             Progress::Log(lines) => {
                 for line in lines {
-                    self.add_log(format!("#{} · {line}", id + 1));
+                    self.add_log(line.map(|line| format!("#{} · {line}", id + 1)));
                 }
                 if !self.console {
                     return;
@@ -609,7 +720,7 @@ impl MoonVault {
     fn finish_job(
         &mut self,
         id: usize,
-        outcome: Result<PathBuf, String>,
+        outcome: Result<PathBuf, Text>,
         cancelled: bool,
         cx: &mut Context<Self>,
     ) {
@@ -620,7 +731,11 @@ impl MoonVault {
         let (message, error, file) = match outcome {
             _ if cancelled => {
                 item.status = JobStatus::Cancelled;
-                (format!("Cancelado · {}", item.job.title), false, None)
+                (
+                    message!("Cancelado · {}", "Canceled · {}", item.job.title),
+                    false,
+                    None,
+                )
             }
             Ok(path) => {
                 item.status = JobStatus::Done(path.clone());
@@ -629,7 +744,11 @@ impl MoonVault {
                         .insert(0, History::completed(item.job.clone(), path.clone()));
                     self.history.truncate(100);
                 }
-                (format!("Concluído · {}", item.job.title), false, Some(path))
+                (
+                    message!("Concluído · {}", "Completed · {}", item.job.title),
+                    false,
+                    Some(path),
+                )
             }
             Err(error) => {
                 item.status = JobStatus::Failed(error.clone());
@@ -644,14 +763,19 @@ impl MoonVault {
         };
         #[cfg(windows)]
         let notification_body = if error {
-            format!("{} · {message}", item.job.title)
+            format!("{} · {}", item.job.title, message.get(self.language))
         } else {
             item.job.title.clone()
         };
         if let Some(file) = file.as_ref() {
-            self.add_log(format!("#{} · Arquivo final: {}", id + 1, file.display()));
+            self.add_log(message!(
+                "#{} · Arquivo final: {}",
+                "#{} · Final file: {}",
+                id + 1,
+                file.display()
+            ));
         }
-        self.add_log(format!("#{} · {message}", id + 1));
+        self.add_log(message.map(|message| format!("#{} · {message}", id + 1)));
         self.result(message, error);
         self.notice_file = file;
         #[cfg(windows)]
@@ -659,16 +783,19 @@ impl MoonVault {
             if !self
                 .notifications
                 .as_ref()
-                .is_some_and(|native| native.show(!error, &notification_body))
+                .is_some_and(|native| native.show(!error, &notification_body, self.language))
             {
-                self.add_log("O Windows não aceitou o aviso de notificação.".into());
+                self.add_log(Text::new(
+                    "O Windows não aceitou o aviso de notificação.",
+                    "Windows did not accept the notification.",
+                ));
             }
         }
         self.save(cx);
         self.pump_queue(cx);
     }
 
-    pub fn add_log(&mut self, message: String) {
+    fn add_log(&mut self, message: Text) {
         if self.console {
             self.console_scroll.scroll_to_bottom();
         }
@@ -676,15 +803,92 @@ impl MoonVault {
             self.logs.pop_front();
         }
         let now = time::OffsetDateTime::now_utc();
-        self.logs.push_back(format!(
-            "{:02}:{:02}:{:02}  {message}",
-            now.hour(),
-            now.minute(),
-            now.second()
-        ));
+        self.logs.push_back(message.map(|message| {
+            format!(
+                "{:02}:{:02}:{:02}  {message}",
+                now.hour(),
+                now.minute(),
+                now.second()
+            )
+        }));
     }
 
-    pub fn cancel_processes(&self) {
+    pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.queue.iter().any(|item| item.control.is_some()) {
+            match self.settings.active_download_close {
+                ActiveDownloadClose::Ask => {
+                    self.close_confirmation.get_or_insert(false);
+                    window.focus(&self.dialog_buttons[0]);
+                    cx.notify();
+                    return false;
+                }
+                ActiveDownloadClose::Background => {
+                    window.minimize_window();
+                    return false;
+                }
+                ActiveDownloadClose::Exit => {}
+            }
+        }
+        self.cancel_processes();
+        true
+    }
+
+    pub fn confirm_close(
+        &mut self,
+        choice: ActiveDownloadClose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.close_confirmation == Some(true) {
+            self.settings.active_download_close = choice;
+            self.save(cx);
+        }
+        match choice {
+            ActiveDownloadClose::Exit => {
+                self.cancel_processes();
+                window.remove_window();
+            }
+            ActiveDownloadClose::Background => {
+                self.dismiss_dialog(window, cx);
+                window.minimize_window();
+            }
+            ActiveDownloadClose::Ask => {}
+        }
+    }
+
+    pub fn dismiss_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_confirmation.take().is_none() {
+            self.available_update = None;
+        }
+        if self.available_update.is_some() {
+            window.focus(&self.dialog_buttons[0]);
+        } else {
+            match self.page {
+                Page::Downloader => self.url.read(cx).focus_handle(cx).focus(window),
+                Page::History => self.search.read(cx).focus_handle(cx).focus(window),
+                _ => window.blur(),
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn open_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(update) = &self.available_update else {
+            return;
+        };
+        if let Err(error) = open::that_detached(&update.url) {
+            self.result(
+                message!(
+                    "Não foi possível abrir a página da atualização: {error}",
+                    "Could not open the update page: {error}"
+                ),
+                true,
+            );
+        }
+        self.dismiss_dialog(window, cx);
+    }
+
+    fn cancel_processes(&self) {
         for control in self
             .queue
             .iter()
@@ -703,34 +907,39 @@ impl MoonVault {
         let control = Control::default();
         self.pending_tool = Some(control.clone());
         self.tool_label = if update {
-            "Atualizando yt-dlp…"
+            Text::new("Atualizando yt-dlp…", "Updating yt-dlp…")
         } else {
-            "Verificando ferramentas…"
-        }
-        .into();
+            Text::new("Verificando ferramentas…", "Checking tools…")
+        };
         let (send, receive) = async_channel::bounded(1);
         thread::spawn(move || {
             let result = if update {
-                worker::tool_output("yt-dlp", &["--ignore-config", "-U"], &control)
+                worker::tool_output("yt-dlp", &["--ignore-config", "-U"], &control).map(Text::from)
             } else {
                 let yt = worker::tool_output("yt-dlp", &["--ignore-config", "--version"], &control);
                 let ffmpeg = worker::tool_output("ffmpeg", &["-hide_banner", "-version"], &control);
                 let runtimes = worker::javascript_runtimes()
                     .map(|(name, _)| name)
                     .collect::<Vec<_>>();
-                Ok(format!(
-                    "yt-dlp {} · FFmpeg {} · JavaScript {}",
-                    yt.unwrap_or_else(|_| "indisponível".into()),
-                    if ffmpeg.is_ok() {
-                        "disponível"
+                let runtimes = runtimes.join(", ");
+                let describe = |language: Language| {
+                    let unavailable = language.text("indisponível", "unavailable");
+                    let yt = yt.as_deref().unwrap_or(unavailable);
+                    let ffmpeg = if ffmpeg.is_ok() {
+                        language.text("disponível", "available")
                     } else {
-                        "indisponível"
-                    },
-                    if runtimes.is_empty() {
-                        "indisponível".into()
+                        unavailable
+                    };
+                    let js = if runtimes.is_empty() {
+                        unavailable
                     } else {
-                        runtimes.join(", ")
-                    },
+                        &runtimes
+                    };
+                    format!("yt-dlp {yt} · FFmpeg {ffmpeg} · JavaScript {js}")
+                };
+                Ok(Text::new(
+                    describe(Language::Portuguese),
+                    describe(Language::English),
                 ))
             };
             let _ = send.send_blocking(result);
@@ -757,7 +966,13 @@ impl MoonVault {
 
     pub fn open(&mut self, path: &Path, cx: &mut Context<Self>) {
         if let Err(error) = open::that_detached(path) {
-            self.result(format!("Não foi possível abrir o destino: {error}"), true);
+            self.result(
+                message!(
+                    "Não foi possível abrir o destino: {error}",
+                    "Could not open the destination: {error}"
+                ),
+                true,
+            );
             cx.notify();
         }
     }

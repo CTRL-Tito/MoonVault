@@ -17,6 +17,7 @@ use super::{
 
 impl MoonVault {
     pub(super) fn downloader(&self, t: Theme, cx: &Context<Self>) -> impl IntoElement {
+        let lang = self.language;
         let analyzed = self.url.read(cx).text().trim() == self.analyzed_url;
         let media = self.media.as_ref().filter(|_| analyzed);
         let has_playlist = analyzed && !self.playlist.is_empty();
@@ -35,7 +36,7 @@ impl MoonVault {
                     .max_w(px(790.))
                     .mx_auto()
                     .gap_5()
-                    .child(heading("Baixar mídia").text_size(px(34.)))
+                    .child(heading(lang.text("Baixar mídia", "Download media")).text_size(px(34.)))
                     .child(
                         card(t)
                             .p_5()
@@ -81,9 +82,9 @@ impl MoonVault {
                                         action(
                                             "advanced",
                                             if self.advanced {
-                                                "Ocultar opções"
+                                                lang.text("Ocultar opções", "Hide options")
                                             } else {
-                                                "Mais opções"
+                                                lang.text("Mais opções", "More options")
                                             },
                                             t,
                                             false,
@@ -99,16 +100,21 @@ impl MoonVault {
                                     .child(div().flex_1())
                                     .child(action(
                                         "enqueue",
-                                        "Adicionar à fila",
+                                        lang.text("Adicionar à fila", "Add to queue"),
                                         t,
                                         false,
                                         cx,
                                         |app, _, cx| app.stage(false, cx),
                                     ))
                                     .child(
-                                        action("download", "Baixar", t, true, cx, |app, _, cx| {
-                                            app.stage(true, cx)
-                                        })
+                                        action(
+                                            "download",
+                                            lang.text("Baixar", "Download"),
+                                            t,
+                                            true,
+                                            cx,
+                                            |app, _, cx| app.stage(true, cx),
+                                        )
                                         .h(px(40.))
                                         .px_4()
                                         .child(icon("download", t.accent_text)),
@@ -125,9 +131,13 @@ impl MoonVault {
     }
 
     fn link_field(&self, t: Theme, cx: &Context<Self>) -> Div {
+        let lang = self.language;
         column()
             .gap_2()
-            .child(section("Link do vídeo ou da playlist"))
+            .child(section(lang.text(
+                "Link do vídeo ou da playlist",
+                "Video or playlist link",
+            )))
             .child(
                 row()
                     .gap_2()
@@ -146,15 +156,22 @@ impl MoonVault {
                             .child(self.url.clone()),
                     )
                     .child(
-                        action("paste-link", "Colar", t, false, cx, |app, window, cx| {
-                            if let Some(text) =
-                                cx.read_from_clipboard().and_then(|item| item.text())
-                            {
-                                app.url
-                                    .update(cx, |input, cx| input.set_text(text.trim(), cx));
-                            }
-                            app.url.read(cx).focus_handle(cx).focus(window);
-                        })
+                        action(
+                            "paste-link",
+                            lang.text("Colar", "Paste"),
+                            t,
+                            false,
+                            cx,
+                            |app, window, cx| {
+                                if let Some(text) =
+                                    cx.read_from_clipboard().and_then(|item| item.text())
+                                {
+                                    app.url
+                                        .update(cx, |input, cx| input.set_text(text.trim(), cx));
+                                }
+                                app.url.read(cx).focus_handle(cx).focus(window);
+                            },
+                        )
                         .border_color(gpui::transparent_black())
                         .h(px(30.)),
                     ),
@@ -164,38 +181,50 @@ impl MoonVault {
                     .gap_2()
                     .when(self.pending_analysis.is_none(), |row| {
                         row.child(
-                            action("analyze", "Ver qualidades", t, false, cx, |app, _, cx| {
-                                app.analyze(false, cx)
-                            })
+                            action(
+                                "analyze",
+                                lang.text("Ver qualidades", "View qualities"),
+                                t,
+                                false,
+                                cx,
+                                |app, _, cx| app.analyze(false, cx),
+                            )
                             .border_color(gpui::transparent_black())
                             .h(px(30.)),
                         )
                         .child(
-                            action("playlist", "Ler playlist", t, false, cx, |app, _, cx| {
-                                app.analyze(true, cx)
-                            })
+                            action(
+                                "playlist",
+                                lang.text("Ler playlist", "Read playlist"),
+                                t,
+                                false,
+                                cx,
+                                |app, _, cx| app.analyze(true, cx),
+                            )
                             .border_color(gpui::transparent_black())
                             .h(px(30.)),
                         )
                     })
                     .when(self.pending_analysis.is_some(), |row| {
-                        row.child(label("Analisando link…", t)).child(action(
-                            "cancel-analysis",
-                            "Cancelar",
-                            t,
-                            false,
-                            cx,
-                            |app, _, _| {
-                                if let Some(control) = &app.pending_analysis {
-                                    control.cancel();
-                                }
-                            },
-                        ))
+                        row.child(label(lang.text("Analisando link…", "Analyzing link…"), t))
+                            .child(action(
+                                "cancel-analysis",
+                                lang.text("Cancelar", "Cancel"),
+                                t,
+                                false,
+                                cx,
+                                |app, _, _| {
+                                    if let Some(control) = &app.pending_analysis {
+                                        control.cancel();
+                                    }
+                                },
+                            ))
                     }),
             )
     }
 
     fn output_picker(&self, t: Theme, cx: &Context<Self>) -> Div {
+        let lang = self.language;
         let audio = self.draft.is_audio_only;
         let selected = if audio {
             &self.draft.audio_format
@@ -210,28 +239,35 @@ impl MoonVault {
                     .justify_between()
                     .child(
                         row().gap_1().p_1().rounded(px(11.)).bg(rgb(t.bg)).children(
-                            [(false, "Vídeo", "video"), (true, "Áudio", "audio")]
-                                .into_iter()
-                                .map(|(is_audio, title, glyph)| {
-                                    let active = audio == is_audio;
-                                    pill(glyph, title, active, t, cx, move |app, _, cx| {
-                                        if app.draft.is_audio_only != is_audio {
-                                            app.draft.is_audio_only = is_audio;
-                                            app.refresh_disk(cx);
-                                        }
-                                        cx.notify();
-                                    })
-                                    .min_w(px(86.))
-                                    .border_color(gpui::transparent_black())
-                                    .when(!active, |button| button.bg(rgb(t.bg)))
-                                    .child(icon(glyph, if active { t.accent } else { t.secondary }))
-                                }),
+                            [
+                                (false, lang.text("Vídeo", "Video"), "video"),
+                                (true, lang.text("Áudio", "Audio"), "audio"),
+                            ]
+                            .into_iter()
+                            .map(|(is_audio, title, glyph)| {
+                                let active = audio == is_audio;
+                                pill(glyph, title, active, t, cx, move |app, _, cx| {
+                                    if app.draft.is_audio_only != is_audio {
+                                        app.draft.is_audio_only = is_audio;
+                                        app.refresh_disk(cx);
+                                    }
+                                    cx.notify();
+                                })
+                                .min_w(px(86.))
+                                .border_color(gpui::transparent_black())
+                                .when(!active, |button| button.bg(rgb(t.bg)))
+                                .child(icon(glyph, if active { t.accent } else { t.secondary }))
+                            }),
                         ),
                     )
                     .child(
                         action(
                             "format-picker",
-                            format!("Formato   {}", selected.to_ascii_uppercase()),
+                            format!(
+                                "{}   {}",
+                                lang.text("Formato", "Format"),
+                                selected.to_ascii_uppercase()
+                            ),
                             t,
                             false,
                             cx,
@@ -275,6 +311,7 @@ impl MoonVault {
         t: Theme,
         cx: &Context<Self>,
     ) -> Option<Div> {
+        let lang = self.language;
         if self.draft.is_audio_only {
             return None;
         }
@@ -292,12 +329,15 @@ impl MoonVault {
         Some(
             column()
                 .gap_2()
-                .child(label("Qualidade preferida", t))
+                .child(label(
+                    lang.text("Qualidade preferida", "Preferred quality"),
+                    t,
+                ))
                 .child(
                     wrap()
                         .child(pill(
                             "auto-quality",
-                            "Automática",
+                            lang.text("Automática", "Automatic"),
                             self.draft.max_height.is_none(),
                             t,
                             cx,
@@ -326,6 +366,7 @@ impl MoonVault {
     }
 
     fn advanced_options(&self, has_playlist: bool, t: Theme, cx: &Context<Self>) -> Div {
+        let lang = self.language;
         let destination = self.draft.destination(&self.settings).display().to_string();
         column()
             .gap_3()
@@ -342,15 +383,18 @@ impl MoonVault {
                             .flex_1()
                             .min_w_0()
                             .gap_1()
-                            .child(label("Pasta de destino", t))
+                            .child(label(
+                                lang.text("Pasta de destino", "Destination folder"),
+                                t,
+                            ))
                             .child(div().truncate().child(destination))
                             .when(!self.disk_label.is_empty(), |col| {
-                                col.child(label(self.disk_label.clone(), t))
+                                col.child(label(self.disk_label.get(lang).to_owned(), t))
                             }),
                     )
                     .child(action(
                         "destination",
-                        "Trocar pasta",
+                        lang.text("Trocar pasta", "Change folder"),
                         t,
                         false,
                         cx,
@@ -361,7 +405,7 @@ impl MoonVault {
                         |row| {
                             row.child(action(
                                 "default-path",
-                                "Usar padrão",
+                                lang.text("Usar padrão", "Use default"),
                                 t,
                                 false,
                                 cx,
@@ -378,7 +422,7 @@ impl MoonVault {
                 wrap()
                     .child(toggle(
                         "chapters",
-                        "Capítulos",
+                        lang.text("Capítulos", "Chapters"),
                         self.draft.embed_chapters,
                         t,
                         cx,
@@ -386,7 +430,7 @@ impl MoonVault {
                     ))
                     .child(toggle(
                         "subtitles",
-                        "Legendas",
+                        lang.text("Legendas", "Subtitles"),
                         self.draft.embed_subs,
                         t,
                         cx,
@@ -394,7 +438,7 @@ impl MoonVault {
                     ))
                     .child(toggle(
                         "thumbnail",
-                        "Miniatura",
+                        lang.text("Miniatura", "Thumbnail"),
                         self.draft.save_thumbnail,
                         t,
                         cx,
@@ -402,7 +446,7 @@ impl MoonVault {
                     ))
                     .child(toggle(
                         "description",
-                        "Descrição",
+                        lang.text("Descrição", "Description"),
                         self.draft.save_description,
                         t,
                         cx,
@@ -422,7 +466,7 @@ impl MoonVault {
                 wrap()
                     .child(toggle(
                         "fast-trim",
-                        "Corte rápido",
+                        lang.text("Corte rápido", "Quick trim"),
                         self.draft.fast_trim,
                         t,
                         cx,
@@ -430,7 +474,7 @@ impl MoonVault {
                     ))
                     .child(toggle(
                         "preserve-files",
-                        "Preservar arquivos",
+                        lang.text("Preservar arquivos", "Keep existing files"),
                         self.draft.no_overwrites,
                         t,
                         cx,
@@ -438,7 +482,7 @@ impl MoonVault {
                     ))
                     .child(toggle(
                         "keep-history",
-                        "Salvar no histórico",
+                        lang.text("Salvar no histórico", "Save to history"),
                         self.draft.save_history,
                         t,
                         cx,
@@ -449,6 +493,7 @@ impl MoonVault {
     }
 
     fn playlist_picker(&self, t: Theme, cx: &Context<Self>) -> Div {
+        let lang = self.language;
         let selected = self
             .playlist
             .iter()
@@ -462,10 +507,20 @@ impl MoonVault {
             .pt_3()
             .child(
                 wrap()
-                    .child(label(format!("{selected} de {count} selecionados"), t).flex_1())
+                    .child(
+                        label(
+                            format!(
+                                "{selected} {} {count} {}",
+                                lang.text("de", "of"),
+                                lang.text("selecionados", "selected")
+                            ),
+                            t,
+                        )
+                        .flex_1(),
+                    )
                     .child(action(
                         "select-all",
-                        "Selecionar todos",
+                        lang.text("Selecionar todos", "Select all"),
                         t,
                         false,
                         cx,
@@ -478,7 +533,7 @@ impl MoonVault {
                     ))
                     .child(action(
                         "select-none",
-                        "Desmarcar todos",
+                        lang.text("Desmarcar todos", "Deselect all"),
                         t,
                         false,
                         cx,

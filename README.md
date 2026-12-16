@@ -111,6 +111,8 @@ As preferências, a fila e o histórico, quando habilitado, são armazenados no 
 
 O yt-dlp se conecta aos sites para consultar e baixar mídia, e o aplicativo busca miniaturas nos servidores de origem quando disponíveis. Se um site exigir login, você pode escolher um arquivo `cookies.txt` ou um navegador em **Configurações → Autenticação**. O yt-dlp lê os cookies para autenticar a requisição. Os serviços externos tratam essas requisições de acordo com as próprias políticas.
 
+Ao abrir no Windows, o MoonVault consulta a API pública do GitHub para verificar se há uma versão mais recente disponível. A consulta não inclui links de mídia, histórico nem dados de autenticação.
+
 ## Responsabilidade pelo conteúdo baixado
 
 Não me responsabilizo pelo conteúdo que cada usuário decide baixar. Não tenho acesso aos arquivos baixados nem meios de bloquear downloads. Cabe a quem usa o MoonVault obter as permissões necessárias e respeitar os direitos autorais, os termos dos serviços e a legislação aplicável.

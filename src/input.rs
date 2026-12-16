@@ -10,6 +10,8 @@ use gpui::{
 };
 use unicode_segmentation::*;
 
+use crate::language::{Language, Text};
+
 actions!(
     text_input,
     [
@@ -34,7 +36,8 @@ pub struct TextInput {
     scroll_x: Pixels,
     focus_handle: FocusHandle,
     content: SharedString,
-    placeholder: SharedString,
+    placeholder: Text,
+    placeholder_label: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -44,14 +47,16 @@ pub struct TextInput {
 }
 
 impl TextInput {
-    pub fn new(placeholder: &str, cx: &mut Context<Self>) -> Self {
+    pub fn new(placeholder: Text, language: Language, cx: &mut Context<Self>) -> Self {
+        let placeholder_label = placeholder.get(language).to_owned().into();
         Self {
             accent: 0xcba6f7,
             muted: 0x7f849c,
             scroll_x: px(0.),
             focus_handle: cx.focus_handle(),
             content: "".into(),
-            placeholder: placeholder.to_owned().into(),
+            placeholder,
+            placeholder_label,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -63,6 +68,11 @@ impl TextInput {
 
     pub fn text(&self) -> &str {
         &self.content
+    }
+
+    pub fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
+        self.placeholder_label = self.placeholder.get(language).to_owned().into();
+        cx.notify();
     }
 
     pub fn colors(&mut self, accent: u32, muted: u32) {
@@ -476,7 +486,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), rgb(input.muted).into())
+            (input.placeholder_label.clone(), rgb(input.muted).into())
         } else {
             (content, style.color)
         };

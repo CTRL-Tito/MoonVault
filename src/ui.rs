@@ -1,3 +1,4 @@
+mod dialogs;
 mod downloader;
 mod thumbnail;
 
@@ -14,7 +15,8 @@ use gpui::{
 use crate::{
     app::{Folder, JobStatus, MoonVault, PAGES, Page},
     input::TextInput,
-    store::{AUDIO_FORMATS, VIDEO_FORMATS},
+    language::{Language, LanguageSetting},
+    store::{AUDIO_FORMATS, ActiveDownloadClose, VIDEO_FORMATS},
     theme::{THEMES, Theme, theme},
 };
 
@@ -31,6 +33,7 @@ fn icon(name: &'static str, color: u32) -> gpui::Svg {
 
 impl Render for MoonVault {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = self.language;
         let t = theme(&self.settings.theme, window.appearance());
         for input in [
             &self.url,
@@ -67,6 +70,7 @@ impl Render for MoonVault {
         });
         layout.child(
             div()
+                .relative()
                 .flex()
                 .flex_1()
                 .min_h_0()
@@ -95,16 +99,16 @@ impl Render for MoonVault {
                                             .flex_1()
                                             .min_w_0()
                                             .line_clamp(2)
-                                            .child(self.notice.clone()),
+                                            .child(self.notice.get(lang).to_owned()),
                                     )
                                     .child(action(
                                         "dismiss-notice",
-                                        "Fechar",
+                                        lang.text("Fechar", "Close"),
                                         t,
                                         false,
                                         cx,
                                         |app, _, cx| {
-                                            app.notice.clear();
+                                            app.notice = Default::default();
                                             app.notice_file = None;
                                             cx.notify();
                                         },
@@ -112,7 +116,7 @@ impl Render for MoonVault {
                                     .when_some(self.notice_file.clone(), |row, file| {
                                         row.child(action(
                                             "open-notice",
-                                            "Abrir",
+                                            lang.text("Abrir", "Open"),
                                             t,
                                             false,
                                             cx,
@@ -121,7 +125,8 @@ impl Render for MoonVault {
                                     }),
                             )
                         }),
-                ),
+                )
+                .children(self.dialog(t, cx)),
         )
     }
 }
@@ -170,6 +175,7 @@ impl MoonVault {
     }
 
     fn sidebar(&self, t: Theme, cx: &Context<Self>) -> Div {
+        let lang = self.language;
         let pending = self
             .queue
             .iter()
@@ -209,7 +215,7 @@ impl MoonVault {
                     }),
             )
             .child(column().gap_1().children(PAGES.iter().enumerate().map(
-                |(index, &(page, label))| {
+                |(index, &(page, (portuguese, english)))| {
                     let active = self.page == page;
                     let glyph = match page {
                         Page::Downloader => "download",
@@ -259,7 +265,9 @@ impl MoonVault {
                                 )
                             }),
                     )
-                    .when(!collapsed, |button| button.child(div().ml_1().child(label)))
+                    .when(!collapsed, |button| {
+                        button.child(div().ml_1().child(lang.text(portuguese, english)))
+                    })
                 },
             )))
             .child(div().flex_1())
@@ -272,7 +280,9 @@ impl MoonVault {
                             cx.notify();
                         }))
                         .child(icon("sidebar", t.secondary))
-                        .when(!collapsed, |button| button.child("Recolher menu")),
+                        .when(!collapsed, |button| {
+                            button.child(lang.text("Recolher menu", "Collapse sidebar"))
+                        }),
                     )
                     .child(
                         button_style(action("console", "", t, false, cx, |app, _, cx| {
@@ -285,9 +295,9 @@ impl MoonVault {
                         .child(icon("logs", t.secondary))
                         .when(!collapsed, |button| {
                             button.child(if self.console {
-                                "Ocultar registros"
+                                lang.text("Ocultar registros", "Hide logs")
                             } else {
-                                "Diagnóstico"
+                                lang.text("Diagnóstico", "Diagnostics")
                             })
                         }),
                     ),
@@ -295,6 +305,7 @@ impl MoonVault {
     }
 
     fn queue_page(&self, t: Theme, cx: &Context<Self>) -> Div {
+        let lang = self.language;
         let len = self.queue.len();
         let waiting = self
             .queue
@@ -306,15 +317,21 @@ impl MoonVault {
             .min_h_0()
             .gap_4()
             .p_6()
-            .child(heading("Fila de downloads"))
+            .child(heading(lang.text("Fila de downloads", "Download queue")))
             .child(
                 row()
                     .gap_2()
-                    .child(label(format!("{waiting} na espera"), t).flex_1())
+                    .child(
+                        label(
+                            format!("{waiting} {}", lang.text("na espera", "waiting")),
+                            t,
+                        )
+                        .flex_1(),
+                    )
                     .when(self.queue_running, |row| {
                         row.child(action(
                             "pause",
-                            "Pausar fila",
+                            lang.text("Pausar fila", "Pause queue"),
                             t,
                             false,
                             cx,
@@ -327,7 +344,7 @@ impl MoonVault {
                     .when(!self.queue_running && waiting > 0, |row| {
                         row.child(action(
                             "start-queue",
-                            "Iniciar fila",
+                            lang.text("Iniciar fila", "Start queue"),
                             t,
                             true,
                             cx,
@@ -344,7 +361,7 @@ impl MoonVault {
                         |row| {
                             row.child(action(
                                 "clear-finished",
-                                "Limpar finalizados",
+                                lang.text("Limpar finalizados", "Clear finished"),
                                 t,
                                 false,
                                 cx,
@@ -362,7 +379,10 @@ impl MoonVault {
                     ),
             )
             .when(len == 0, |col| {
-                col.child(card(t).child(label("A fila está vazia.", t)))
+                col.child(card(t).child(label(
+                    lang.text("A fila está vazia.", "The queue is empty."),
+                    t,
+                )))
             })
             .when(len > 0, |col| {
                 col.child(
@@ -392,18 +412,27 @@ impl MoonVault {
     }
 
     fn queue_row_at(&self, index: usize, t: Theme, cx: &Context<Self>) -> Div {
+        let lang = self.language;
         let item = &self.queue[index];
         let id = item.id;
         let (status, color, transfer) = match &item.status {
-            JobStatus::Pending => ("Aguardando".into(), t.muted, None),
+            JobStatus::Pending => (lang.text("Aguardando", "Waiting"), t.muted, None),
             JobStatus::Downloading {
                 percent,
                 details,
                 speed,
-            } => (details.clone(), t.accent, Some((*percent, speed.as_str()))),
-            JobStatus::Done(_) => ("Concluído".into(), t.success, Some((100., ""))),
-            JobStatus::Failed(message) => (message.clone(), t.error, None),
-            JobStatus::Cancelled => ("Cancelado".into(), t.muted, None),
+            } => (
+                details.get(lang),
+                t.accent,
+                Some((*percent, speed.as_str())),
+            ),
+            JobStatus::Done(_) => (
+                lang.text("Concluído", "Completed"),
+                t.success,
+                Some((100., "")),
+            ),
+            JobStatus::Failed(message) => (message.get(lang), t.error, None),
+            JobStatus::Cancelled => (lang.text("Cancelado", "Canceled"), t.muted, None),
         };
         column().w_full().h(px(90.)).pb_2().child(
             card(t)
@@ -431,13 +460,13 @@ impl MoonVault {
                                         .font_family(MONO)
                                         .text_size(px(11.))
                                         .text_color(rgb(color))
-                                        .child(status),
+                                        .child(status.to_owned()),
                                 ),
                         )
                         .when(matches!(item.status, JobStatus::Pending), |row| {
                             row.child(action(
                                 ("remove", id),
-                                "Remover",
+                                lang.text("Remover", "Remove"),
                                 t,
                                 false,
                                 cx,
@@ -450,7 +479,7 @@ impl MoonVault {
                         .when_some(item.control.clone(), |row, control| {
                             row.child(action(
                                 ("cancel", id),
-                                "Cancelar",
+                                lang.text("Cancelar", "Cancel"),
                                 t,
                                 false,
                                 cx,
@@ -462,7 +491,7 @@ impl MoonVault {
                             |row| {
                                 row.child(action(
                                     ("retry", id),
-                                    "Tentar de novo",
+                                    lang.text("Tentar de novo", "Retry"),
                                     t,
                                     false,
                                     cx,
@@ -487,7 +516,7 @@ impl MoonVault {
                             |row, path| {
                                 row.child(action(
                                     ("open", id),
-                                    "Abrir",
+                                    lang.text("Abrir", "Open"),
                                     t,
                                     false,
                                     cx,
@@ -533,6 +562,7 @@ impl MoonVault {
     }
 
     fn history_page(&self, t: Theme, cx: &Context<Self>) -> Div {
+        let lang = self.language;
         let query = self.search.read(cx).text().trim().to_lowercase();
         let matching = Rc::new(
             self.history
@@ -552,7 +582,7 @@ impl MoonVault {
             .min_h_0()
             .gap_4()
             .p_6()
-            .child(heading("Histórico"))
+            .child(heading(lang.text("Histórico", "History")))
             .child(
                 row()
                     .gap_2()
@@ -560,16 +590,22 @@ impl MoonVault {
                     .when(!self.history.is_empty(), |row| {
                         row.child(action(
                             "clear-history",
-                            "Limpar histórico",
+                            lang.text("Limpar histórico", "Clear history"),
                             t,
                             false,
                             cx,
-                            |_, window, cx| {
+                            move |_, window, cx| {
                                 let answer = window.prompt(
                                     gpui::PromptLevel::Warning,
-                                    "Limpar histórico?",
-                                    Some("Os arquivos baixados continuarão na pasta de destino."),
-                                    &["Limpar", "Cancelar"],
+                                    lang.text("Limpar histórico?", "Clear history?"),
+                                    Some(lang.text(
+                                        "Os arquivos baixados continuarão na pasta de destino.",
+                                        "Downloaded files will stay in the destination folder.",
+                                    )),
+                                    &[
+                                        lang.text("Limpar", "Clear"),
+                                        lang.text("Cancelar", "Cancel"),
+                                    ],
                                     cx,
                                 );
                                 cx.spawn(async move |weak, cx| {
@@ -586,7 +622,10 @@ impl MoonVault {
                     }),
             )
             .when(len == 0, |col| {
-                col.child(card(t).child(label("Nenhum download encontrado.", t)))
+                col.child(card(t).child(label(
+                    lang.text("Nenhum download encontrado.", "No downloads found."),
+                    t,
+                )))
             })
             .when(len > 0, |col| {
                 col.child(
@@ -602,7 +641,7 @@ impl MoonVault {
                                     let meta = [
                                         entry.format.to_uppercase(),
                                         if entry.failed {
-                                            "Falhou".into()
+                                            lang.text("Falhou", "Failed").into()
                                         } else {
                                             String::new()
                                         },
@@ -642,7 +681,7 @@ impl MoonVault {
                                                     let path = entry.file.clone();
                                                     row.child(action(
                                                         ("history-open", i),
-                                                        "Abrir",
+                                                        lang.text("Abrir", "Open"),
                                                         t,
                                                         false,
                                                         cx,
@@ -651,7 +690,7 @@ impl MoonVault {
                                                 })
                                                 .child(action(
                                                     ("repeat", i),
-                                                    "Baixar novamente",
+                                                    lang.text("Baixar novamente", "Download again"),
                                                     t,
                                                     false,
                                                     cx,
@@ -675,30 +714,95 @@ impl MoonVault {
     }
 
     fn settings_page(&self, t: Theme, cx: &Context<Self>) -> impl IntoElement {
+        let lang = self.language;
         let system = theme("system", gpui::WindowAppearance::Dark);
         let settings = &self.settings;
         scroll_page("settings")
-            .child(heading("Configurações"))
-            .child(card(t).child(section("Notificações")).child(pill(
-                "download-notifications",
-                if settings.notifications {
-                    "Avisos e som ativados"
-                } else {
-                    "Avisos e som desativados"
-                },
-                settings.notifications,
-                t,
-                cx,
-                |app, _, cx| {
-                    app.settings.notifications = !app.settings.notifications;
-                    app.save(cx);
-                },
-            )))
+            .child(heading(lang.text("Configurações", "Settings")))
+            .child(
+                card(t)
+                    .child(section(lang.text("Idioma", "Language")))
+                    .child(
+                        wrap().children(
+                            [
+                                (LanguageSetting::System, lang.text("Sistema", "System")),
+                                (LanguageSetting::Portuguese, "Português (Brasil)"),
+                                (LanguageSetting::English, "English"),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, (setting, name))| {
+                                pill(
+                                    ("language", index),
+                                    name,
+                                    settings.language == setting,
+                                    t,
+                                    cx,
+                                    move |app, _, cx| app.set_language(setting, cx),
+                                )
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                card(t)
+                    .child(section(lang.text("Notificações", "Notifications")))
+                    .child(pill(
+                        "download-notifications",
+                        if settings.notifications {
+                            lang.text("Avisos e som ativados", "Notifications and sound on")
+                        } else {
+                            lang.text("Avisos e som desativados", "Notifications and sound off")
+                        },
+                        settings.notifications,
+                        t,
+                        cx,
+                        |app, _, cx| {
+                            app.settings.notifications = !app.settings.notifications;
+                            app.save(cx);
+                        },
+                    )),
+            )
             .child(
                 card(t)
                     .child(section("Downloads"))
+                    .child(label(
+                        lang.text(
+                            "Ao fechar com downloads em andamento",
+                            "When closing during a download",
+                        ),
+                        t,
+                    ))
+                    .child(
+                        wrap().children(
+                            [
+                                (ActiveDownloadClose::Ask, lang.text("Perguntar", "Ask")),
+                                (
+                                    ActiveDownloadClose::Background,
+                                    lang.text("Manter em segundo plano", "Keep in background"),
+                                ),
+                                (ActiveDownloadClose::Exit, lang.text("Fechar", "Quit")),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, (choice, name))| {
+                                pill(
+                                    ("active-download-close", index),
+                                    name,
+                                    settings.active_download_close == choice,
+                                    t,
+                                    cx,
+                                    move |app, _, cx| {
+                                        app.settings.active_download_close = choice;
+                                        app.save(cx);
+                                    },
+                                )
+                            }),
+                        ),
+                    )
                     .child(path_row(
-                        "Pasta para vídeos",
+                        lang,
+                        lang.text("Pasta para vídeos", "Video folder"),
                         &settings.video_download_path,
                         Folder::Video,
                         "video-folder",
@@ -706,14 +810,18 @@ impl MoonVault {
                         cx,
                     ))
                     .child(path_row(
-                        "Pasta para áudios",
+                        lang,
+                        lang.text("Pasta para áudios", "Audio folder"),
                         &settings.audio_download_path,
                         Folder::Audio,
                         "audio-folder",
                         t,
                         cx,
                     ))
-                    .child(label("Downloads simultâneos", t))
+                    .child(label(
+                        lang.text("Downloads simultâneos", "Simultaneous downloads"),
+                        t,
+                    ))
                     .child(wrap().children((1..=5).map(|count| {
                         pill(
                             ("concurrency", count),
@@ -731,8 +839,8 @@ impl MoonVault {
             )
             .child(
                 card(t)
-                    .child(section("Formatos padrão"))
-                    .child(label("Vídeo", t))
+                    .child(section(lang.text("Formatos padrão", "Default formats")))
+                    .child(label(lang.text("Vídeo", "Video"), t))
                     .child(
                         wrap().children(VIDEO_FORMATS.iter().enumerate().map(|(i, &value)| {
                             pill(
@@ -749,7 +857,7 @@ impl MoonVault {
                             )
                         })),
                     )
-                    .child(label("Áudio", t))
+                    .child(label(lang.text("Áudio", "Audio"), t))
                     .child(
                         wrap().children(AUDIO_FORMATS.iter().enumerate().map(|(i, &value)| {
                             pill(
@@ -766,56 +874,66 @@ impl MoonVault {
                             )
                         })),
                     )
-                    .child(row().gap_2().child(label("Histórico", t)).child(pill(
-                        "history-default",
-                        if settings.save_history {
-                            "Salvar por padrão"
-                        } else {
-                            "Não salvar por padrão"
-                        },
-                        settings.save_history,
-                        t,
-                        cx,
-                        |app, _, cx| {
-                            app.settings.save_history = !app.settings.save_history;
-                            app.draft.save_history = app.settings.save_history;
-                            app.save(cx);
-                        },
-                    ))),
-            )
-            .child(
-                card(t).child(section("Aparência")).child(
-                    wrap().children(
-                        THEMES
-                            .iter()
-                            .chain(std::iter::once(&Theme {
-                                id: "system",
-                                name: "Sistema",
-                                ..system
-                            }))
-                            .enumerate()
-                            .map(|(i, &palette)| {
-                                pill(
-                                    ("theme", i),
-                                    palette.name,
-                                    settings.theme == palette.id,
-                                    t,
-                                    cx,
-                                    move |app, _, cx| {
-                                        app.settings.theme = palette.id.into();
-                                        app.save(cx);
-                                    },
-                                )
-                                .child(div().size(px(10.)).rounded_full().bg(rgb(palette.accent)))
-                            }),
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(label(lang.text("Histórico", "History"), t))
+                            .child(pill(
+                                "history-default",
+                                if settings.save_history {
+                                    lang.text("Salvar por padrão", "Save by default")
+                                } else {
+                                    lang.text("Não salvar por padrão", "Do not save by default")
+                                },
+                                settings.save_history,
+                                t,
+                                cx,
+                                |app, _, cx| {
+                                    app.settings.save_history = !app.settings.save_history;
+                                    app.draft.save_history = app.settings.save_history;
+                                    app.save(cx);
+                                },
+                            )),
                     ),
-                ),
             )
             .child(
                 card(t)
-                    .child(section("Autenticação"))
+                    .child(section(lang.text("Aparência", "Appearance")))
+                    .child(
+                        wrap().children(
+                            THEMES
+                                .iter()
+                                .chain(std::iter::once(&Theme {
+                                    id: "system",
+                                    name: lang.text("Sistema", "System"),
+                                    ..system
+                                }))
+                                .enumerate()
+                                .map(|(i, &palette)| {
+                                    pill(
+                                        ("theme", i),
+                                        palette.name,
+                                        settings.theme == palette.id,
+                                        t,
+                                        cx,
+                                        move |app, _, cx| {
+                                            app.settings.theme = palette.id.into();
+                                            app.save(cx);
+                                        },
+                                    )
+                                    .child(
+                                        div().size(px(10.)).rounded_full().bg(rgb(palette.accent)),
+                                    )
+                                }),
+                        ),
+                    ),
+            )
+            .child(
+                card(t)
+                    .child(section(lang.text("Autenticação", "Authentication")))
                     .child(path_row(
-                        "Arquivo cookies.txt",
+                        lang,
+                        lang.text("Arquivo cookies.txt", "cookies.txt file"),
                         &settings.cookies_file,
                         Folder::Cookies,
                         "cookie-file",
@@ -825,7 +943,7 @@ impl MoonVault {
                     .when(!settings.cookies_file.as_os_str().is_empty(), |card| {
                         card.child(action(
                             "clear-cookies",
-                            "Remover arquivo de cookies",
+                            lang.text("Remover arquivo de cookies", "Remove cookie file"),
                             t,
                             false,
                             cx,
@@ -835,7 +953,10 @@ impl MoonVault {
                             },
                         ))
                     })
-                    .child(label("Cookies do navegador", t))
+                    .child(label(
+                        lang.text("Cookies do navegador", "Browser cookies"),
+                        t,
+                    ))
                     .child(
                         wrap().children(
                             [
@@ -847,7 +968,11 @@ impl MoonVault {
                             .map(|(i, name)| {
                                 pill(
                                     ("browser", i),
-                                    if name.is_empty() { "Desativado" } else { name },
+                                    if name.is_empty() {
+                                        lang.text("Desativado", "Off")
+                                    } else {
+                                        name
+                                    },
                                     settings.cookies_from_browser == name,
                                     t,
                                     cx,
@@ -862,16 +987,19 @@ impl MoonVault {
             )
             .child(
                 card(t)
-                    .child(section("Ferramentas"))
+                    .child(section(lang.text("Ferramentas", "Tools")))
                     .when(!self.tool_label.is_empty(), |card| {
-                        card.child(label(self.tool_label.clone(), t))
+                        card.child(label(self.tool_label.get(lang).to_owned(), t))
                     })
                     .when(self.pending_tool.is_none(), |card| {
                         card.child(
                             wrap()
                                 .child(action(
                                     "check-tools",
-                                    "Verificar yt-dlp e FFmpeg",
+                                    lang.text(
+                                        "Verificar yt-dlp e FFmpeg",
+                                        "Check yt-dlp and FFmpeg",
+                                    ),
                                     t,
                                     false,
                                     cx,
@@ -879,7 +1007,7 @@ impl MoonVault {
                                 ))
                                 .child(action(
                                     "update-tool",
-                                    "Atualizar yt-dlp",
+                                    lang.text("Atualizar yt-dlp", "Update yt-dlp"),
                                     t,
                                     false,
                                     cx,
@@ -889,7 +1017,7 @@ impl MoonVault {
                     })
                     .child(action(
                         "releases",
-                        "Versões do MoonVault",
+                        lang.text("Versões do MoonVault", "MoonVault releases"),
                         t,
                         false,
                         cx,
@@ -899,49 +1027,61 @@ impl MoonVault {
     }
 
     fn about_page(&self, t: Theme, cx: &Context<Self>) -> impl IntoElement {
-        scroll_page("about").child(heading("Sobre")).child(
-            card(t)
-                .child(
-                    row()
-                        .gap_4()
-                        .child(img(self.logo.clone()).size(px(56.)))
-                        .child(
-                            column()
-                                .gap_1()
-                                .child(section("MoonVault"))
-                                .child(label(format!("Versão {}", env!("CARGO_PKG_VERSION")), t)),
+        let lang = self.language;
+        scroll_page("about")
+            .child(heading(lang.text("Sobre", "About")))
+            .child(
+                card(t)
+                    .child(
+                        row()
+                            .gap_4()
+                            .child(img(self.logo.clone()).size(px(56.)))
+                            .child(column().gap_1().child(section("MoonVault")).child(label(
+                                format!(
+                                    "{} {}",
+                                    lang.text("Versão", "Version"),
+                                    env!("CARGO_PKG_VERSION")
+                                ),
+                                t,
+                            ))),
+                    )
+                    .child(label(
+                        lang.text(
+                            "Downloader de vídeo e áudio com yt-dlp e FFmpeg.",
+                            "Video and audio downloader powered by yt-dlp and FFmpeg.",
                         ),
-                )
-                .child(label("Downloader de vídeo e áudio com yt-dlp e FFmpeg.", t))
-                .child(
-                    wrap()
-                        .child(action(
-                            "repository",
-                            "GitHub",
-                            t,
-                            false,
-                            cx,
-                            |app, _, cx| {
+                        t,
+                    ))
+                    .child(
+                        wrap()
+                            .child(action(
+                                "repository",
+                                "GitHub",
+                                t,
+                                false,
+                                cx,
+                                |app, _, cx| {
+                                    app.open(
+                                        &PathBuf::from("https://github.com/CTRL-Tito/MoonVault"),
+                                        cx,
+                                    )
+                                },
+                            ))
+                            .child(action("help", "Wiki", t, false, cx, |app, _, cx| {
                                 app.open(
-                                    &PathBuf::from("https://github.com/CTRL-Tito/MoonVault"),
+                                    &PathBuf::from("https://github.com/CTRL-Tito/MoonVault/wiki"),
                                     cx,
                                 )
-                            },
-                        ))
-                        .child(action("help", "Wiki", t, false, cx, |app, _, cx| {
-                            app.open(
-                                &PathBuf::from("https://github.com/CTRL-Tito/MoonVault/wiki"),
-                                cx,
-                            )
-                        }))
-                        .child(action("author", "CTRL-Tito", t, false, cx, |app, _, cx| {
-                            app.open(&PathBuf::from("https://github.com/CTRL-Tito"), cx)
-                        })),
-                ),
-        )
+                            }))
+                            .child(action("author", "CTRL-Tito", t, false, cx, |app, _, cx| {
+                                app.open(&PathBuf::from("https://github.com/CTRL-Tito"), cx)
+                            })),
+                    ),
+            )
     }
 
     fn console_panel(&self, t: Theme, cx: &Context<Self>) -> Div {
+        let lang = self.language;
         column()
             .flex_shrink_0()
             .h(px(181.))
@@ -953,10 +1093,10 @@ impl MoonVault {
                     .flex_shrink_0()
                     .px_4()
                     .py_2()
-                    .child(section("Diagnóstico · UTC").flex_1())
+                    .child(section(lang.text("Diagnóstico · UTC", "Diagnostics · UTC")).flex_1())
                     .child(action(
                         "clear-console",
-                        "Limpar",
+                        lang.text("Limpar", "Clear"),
                         t,
                         false,
                         cx,
@@ -984,7 +1124,7 @@ impl MoonVault {
                             .h(px(18.))
                             .flex_shrink_0()
                             .truncate()
-                            .child(line.clone())
+                            .child(line.get(lang).to_owned())
                     })),
             )
     }
@@ -1140,6 +1280,7 @@ fn toggle(
 }
 
 fn path_row(
+    lang: Language,
     title: &'static str,
     path: &std::path::Path,
     folder: Folder,
@@ -1157,15 +1298,20 @@ fn path_row(
                 .child(label(title, t))
                 .child(div().truncate().font_family(MONO).text_size(px(11.)).child(
                     if path.as_os_str().is_empty() {
-                        "Nenhum".into()
+                        lang.text("Nenhum", "None").into()
                     } else {
                         path.display().to_string()
                     },
                 )),
         )
-        .child(action(id, "Procurar", t, false, cx, move |app, _, cx| {
-            app.choose_path(folder, cx)
-        }))
+        .child(action(
+            id,
+            lang.text("Procurar", "Browse"),
+            t,
+            false,
+            cx,
+            move |app, _, cx| app.choose_path(folder, cx),
+        ))
 }
 
 fn duration(seconds: f64) -> String {

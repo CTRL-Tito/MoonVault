@@ -66,7 +66,7 @@ impl Notifications {
         Some((Self { hwnd, state }, receive))
     }
 
-    pub fn show(&self, success: bool, body: &str) -> bool {
+    pub fn show(&self, success: bool, body: &str, language: crate::language::Language) -> bool {
         let id = self.state.next_id.get();
         self.state.next_id.set(id.wrapping_add(1).max(1));
         let mut icon = data(self.hwnd, id);
@@ -92,9 +92,9 @@ impl Notifications {
         copy_text(
             &mut icon.szInfoTitle,
             if success {
-                "Download concluído"
+                language.text("Download concluído", "Download complete")
             } else {
-                "Falha no download"
+                language.text("Falha no download", "Download failed")
             },
         );
         copy_text(&mut icon.szInfo, body);

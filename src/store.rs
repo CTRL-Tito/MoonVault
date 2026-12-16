@@ -7,8 +7,19 @@ use std::{
 use directories::{BaseDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 
+use crate::language::LanguageSetting;
+
 pub const VIDEO_FORMATS: &[&str] = &["mp4", "webm", "mkv", "mov"];
 pub const AUDIO_FORMATS: &[&str] = &["mp3", "m4a", "opus", "flac", "wav"];
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ActiveDownloadClose {
+    #[default]
+    Ask,
+    Background,
+    Exit,
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -21,8 +32,10 @@ pub struct Settings {
     pub preferred_video_format: String,
     pub preferred_audio_format: String,
     pub theme: String,
+    pub language: LanguageSetting,
     pub save_history: bool,
     pub notifications: bool,
+    pub active_download_close: ActiveDownloadClose,
 }
 
 impl Default for Settings {
@@ -49,8 +62,10 @@ impl Default for Settings {
             preferred_video_format: "mp4".into(),
             preferred_audio_format: "mp3".into(),
             theme: "default".into(),
+            language: LanguageSetting::System,
             save_history: true,
             notifications: true,
+            active_download_close: ActiveDownloadClose::Ask,
         }
     }
 }
@@ -277,6 +292,27 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_during_download_asks_by_default_and_remembers_the_choice() {
+        let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert!(matches!(
+            defaults.active_download_close,
+            ActiveDownloadClose::Ask
+        ));
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store {
+            path: directory.path().join("native.json"),
+        };
+        for choice in [ActiveDownloadClose::Background, ActiveDownloadClose::Exit] {
+            let mut state = State::default();
+            state.settings.active_download_close = choice;
+            store.save(state).unwrap();
+            let restored = store.load().unwrap();
+            assert!(restored.settings.active_download_close == choice);
+        }
+    }
 
     #[test]
     fn imports_the_electron_queue_and_leaves_its_config_in_place() {
