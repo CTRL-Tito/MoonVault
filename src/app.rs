@@ -68,6 +68,7 @@ pub struct QueueItem {
     pub status: JobStatus,
     pub control: Option<Control>,
     pub requested: bool,
+    title_requested: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -110,6 +111,7 @@ pub struct MoonVault {
     pub tool_label: Text,
     pub pending_analysis: Option<Control>,
     pub pending_tool: Option<Control>,
+    pending_title: Option<(usize, Control)>,
     pub available_update: Option<releases::Update>,
     pub close_confirmation: Option<bool>,
     pub dialog_buttons: [FocusHandle; 3],
@@ -156,6 +158,7 @@ impl MoonVault {
                 status: JobStatus::Pending,
                 control: None,
                 requested: false,
+                title_requested: false,
             })
             .collect();
         let input = |cx: &mut Context<Self>, portuguese, english| {
@@ -232,6 +235,7 @@ impl MoonVault {
             tool_label: Text::default(),
             pending_analysis: None,
             pending_tool: None,
+            pending_title: None,
             available_update: None,
             close_confirmation: None,
             dialog_buttons: std::array::from_fn(|_| cx.focus_handle()),
@@ -266,6 +270,8 @@ impl MoonVault {
         self.page = page;
         if page == Page::Downloader {
             self.url.read(cx).focus_handle(cx).focus(window);
+        } else if page == Page::Queue {
+            self.lookup_next_title(cx);
         }
         cx.notify();
     }
@@ -523,9 +529,14 @@ impl MoonVault {
                 .iter()
                 .filter(|(_, selected)| *selected)
                 .filter_map(|(entry, _)| {
+                    let url = entry.link()?;
                     Some(Job {
-                        url: entry.link()?.to_owned(),
-                        title: entry.title.clone(),
+                        url: url.to_owned(),
+                        title: if entry.title.trim().is_empty() {
+                            url.to_owned()
+                        } else {
+                            entry.title.clone()
+                        },
                         thumbnail: entry.thumbnail.clone(),
                         custom_filename: String::new(),
                         format_id: String::new(),
@@ -542,7 +553,7 @@ impl MoonVault {
             vec![Job {
                 title: media
                     .map(|m| m.title.clone())
-                    .filter(|title| !title.is_empty())
+                    .filter(|title| !title.trim().is_empty())
                     .unwrap_or_else(|| url.clone()),
                 thumbnail: media.and_then(|media| media.thumbnail.clone()),
                 url,
@@ -572,6 +583,7 @@ impl MoonVault {
                 status: JobStatus::Pending,
                 control: None,
                 requested: start_now,
+                title_requested: false,
             });
             self.next_id += 1;
         }
@@ -597,6 +609,62 @@ impl MoonVault {
         self.pump_queue(cx);
     }
 
+    pub fn remove_queue_item(&mut self, id: usize, cx: &mut Context<Self>) {
+        self.queue
+            .retain(|item| item.id != id || !matches!(item.status, JobStatus::Pending));
+        self.lookup_next_title(cx);
+        self.save(cx);
+    }
+
+    fn lookup_next_title(&mut self, cx: &mut Context<Self>) {
+        if let Some((id, control)) = &self.pending_title {
+            if !self
+                .queue
+                .iter()
+                .any(|item| item.id == *id && matches!(item.status, JobStatus::Pending))
+            {
+                control.cancel();
+            }
+            return;
+        }
+        let Some(item) = self.queue.iter_mut().find(|item| {
+            matches!(item.status, JobStatus::Pending)
+                && !item.title_requested
+                && item.job.needs_title()
+        }) else {
+            return;
+        };
+        item.title_requested = true;
+        let id = item.id;
+        let job = item.job.clone();
+        let settings = self.settings.clone();
+        let control = Control::default();
+        self.pending_title = Some((id, control.clone()));
+        let (send, receive) = async_channel::bounded(1);
+        thread::spawn(move || {
+            let title = worker::lookup_title(&job, &settings, &control);
+            let _ = send.send_blocking(title);
+        });
+        cx.spawn(async move |weak, cx| {
+            let title = receive.recv().await.ok().flatten();
+            let _ = weak.update(cx, |app, cx| {
+                app.pending_title = None;
+                if let Some(title) = title
+                    && let Some(item) = app.queue.iter_mut().find(|item| {
+                        item.id == id
+                            && matches!(item.status, JobStatus::Pending)
+                            && item.job.needs_title()
+                    })
+                {
+                    item.job.title = title;
+                    app.save(cx);
+                }
+                app.lookup_next_title(cx);
+            });
+        })
+        .detach();
+    }
+
     pub fn pump_queue(&mut self, cx: &mut Context<Self>) {
         let active = self
             .queue
@@ -619,6 +687,7 @@ impl MoonVault {
         for id in pending {
             self.start_job(id, cx);
         }
+        self.lookup_next_title(cx);
         cx.notify();
     }
 
@@ -713,6 +782,7 @@ impl MoonVault {
                     speed: String::new(),
                 }
             }
+            Progress::Title(title) => item.job.title = title,
             Progress::Thumbnail(url) => item.job.thumbnail = Some(url),
             Progress::Log(lines) => {
                 for line in lines {
@@ -906,6 +976,7 @@ impl MoonVault {
             .filter_map(|item| item.control.as_ref())
             .chain(self.pending_analysis.as_ref())
             .chain(self.pending_tool.as_ref())
+            .chain(self.pending_title.as_ref().map(|(_, control)| control))
         {
             control.cancel();
         }

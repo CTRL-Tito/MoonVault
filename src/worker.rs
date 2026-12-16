@@ -26,6 +26,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const JS_RUNTIMES: &[(&str, &str)] = &[("deno", "deno"), ("node", "node"), ("quickjs", "qjs")];
 const MAX_TOOL_LINE_BYTES: usize = 8 * 1024 * 1024;
+const FFMPEG_OUTPUT_LIMITS: &str = "-threads 1 -filter_threads 1 -filter_complex_threads 1";
+const VIDEO_LOOKAHEAD: &str = "8";
 
 #[derive(Default, Deserialize)]
 pub struct Media {
@@ -350,6 +352,42 @@ impl Entry {
     }
 }
 
+pub fn lookup_title(job: &Job, settings: &Settings, control: &Control) -> Option<String> {
+    web_url(&job.url)?;
+    let mut cmd = ytdlp(&job.url, settings, Some(job));
+    cmd.args([
+        "--no-playlist",
+        "--playlist-items",
+        "1",
+        "--simulate",
+        "--no-warnings",
+        "--ignore-no-formats-error",
+        "--socket-timeout",
+        "8",
+        "--retries",
+        "0",
+        "--extractor-retries",
+        "0",
+        "--print",
+        TITLE_TEMPLATE,
+        "--",
+        &job.url,
+    ]);
+    let mut title = None;
+    let _ = control.run(cmd, |line| {
+        if title.is_none() {
+            title = line.strip_prefix(TITLE_PREFIX).and_then(parse_title);
+        }
+    });
+    title
+}
+
+fn parse_title(value: &str) -> Option<String> {
+    let title: String = serde_json::from_str(value).ok()?;
+    let title = title.trim();
+    (!title.is_empty()).then(|| title.to_owned())
+}
+
 pub enum Progress {
     Download {
         percent: f32,
@@ -358,6 +396,7 @@ pub enum Progress {
     },
     Processing,
     Trimming,
+    Title(String),
     Thumbnail(String),
     Log(Vec<Text>),
 }
@@ -365,6 +404,8 @@ pub enum Progress {
 const FILE_PREFIX: &str = "MOONVAULT_FILE\t";
 const PROGRESS_PREFIX: &str = "MOONVAULT_PROGRESS\t";
 const THUMBNAIL_PREFIX: &str = "MOONVAULT_THUMBNAIL\t";
+const TITLE_PREFIX: &str = "MOONVAULT_TITLE\t";
+const TITLE_TEMPLATE: &str = "pre_process:MOONVAULT_TITLE\t%(title)j";
 
 pub fn download(
     job: &Job,
@@ -397,15 +438,43 @@ pub fn download(
             )
         })?;
     let download_dir = staging.as_ref().map_or(output.as_path(), |dir| dir.path());
+    let custom_ffmpeg_args = job.extra_args.iter().any(|arg| {
+        matches!(
+            arg.split_once('=')
+                .map_or(arg.as_str(), |(option, _)| option),
+            "--postprocessor-args" | "--ppa" | "--downloader-args" | "--external-downloader-args"
+        )
+    });
     let mut cmd = ytdlp(&job.url, settings, Some(job));
     cmd.args(["--no-playlist", "--newline", "--progress", "--progress-delta", "0.5",
         "--progress-template", "download:MOONVAULT_PROGRESS\t%(progress._percent_str)s\t%(progress._speed_str)s\t%(progress._eta_str)s",
+        "--print", TITLE_TEMPLATE,
         "--print", "before_dl:MOONVAULT_THUMBNAIL\t%(thumbnail)j",
         "--print", "before_dl:Formato selecionado: %(format_id)s",
         "--print", "after_move:MOONVAULT_FILE\t%(filepath)j", "--no-simulate", "--no-quiet",
-        "--continue", "--windows-filenames",
-        "--postprocessor-args", "ffmpeg_o:-threads 2",
-        "--downloader-args", "ffmpeg_o:-threads 2"]);
+        "--continue", "--windows-filenames"]);
+    if custom_ffmpeg_args {
+        // Scoped defaults can take precedence over the user's generic FFmpeg args.
+        cmd.args([
+            "--postprocessor-args",
+            "ffmpeg_o:-threads 2",
+            "--downloader-args",
+            "ffmpeg_o:-threads 2",
+        ]);
+    } else {
+        cmd.args([
+            "--postprocessor-args",
+            &format!("ffmpeg:{FFMPEG_OUTPUT_LIMITS}"),
+            "--postprocessor-args",
+            "VideoConvertor+ffmpeg_i:-threads 1",
+            "--postprocessor-args",
+            "ExtractAudio+ffmpeg_i:-threads 1",
+            "--downloader-args",
+            "ffmpeg_i:-threads 1",
+            "--downloader-args",
+            &format!("ffmpeg_o:{FFMPEG_OUTPUT_LIMITS}"),
+        ]);
+    }
     let ffmpeg = binary("ffmpeg");
     if ffmpeg.is_absolute() {
         cmd.arg("--ffmpeg-location").arg(ffmpeg);
@@ -451,6 +520,18 @@ pub fn download(
             },
             format,
         ]);
+        let lookahead = match format {
+            "mp4" | "mov" => Some("-rc-lookahead"),
+            "webm" => Some("-lag-in-frames"),
+            _ => None,
+        };
+        if !custom_ffmpeg_args && let Some(lookahead) = lookahead {
+            // Scope encoder-specific options to transcoding so remuxing and
+            // embedding can continue to copy existing streams.
+            cmd.arg("--postprocessor-args").arg(format!(
+                "VideoConvertor+ffmpeg_o:{FFMPEG_OUTPUT_LIMITS} {lookahead} {VIDEO_LOOKAHEAD}"
+            ));
+        }
         match format {
             "mp4" | "mov" => cmd.args(["-S", "res,vext:mp4,aext:m4a"]),
             "webm" => cmd.args(["-S", "res,vext:webm,aext:webm"]),
@@ -501,6 +582,10 @@ pub fn download(
     let result = control.run(cmd, |line| {
         if let Some(path) = line.strip_prefix(FILE_PREFIX) {
             file = serde_json::from_str::<PathBuf>(path).ok();
+        } else if let Some(value) = line.strip_prefix(TITLE_PREFIX) {
+            if let Some(title) = parse_title(value) {
+                let _ = tx.send_blocking(Progress::Title(title));
+            }
         } else if let Some(value) = line.strip_prefix(THUMBNAIL_PREFIX) {
             if let Ok(url) = serde_json::from_str::<String>(value) {
                 if web_url(&url).is_some() {
@@ -638,6 +723,8 @@ fn trim_download(
             "-y",
             "-ss",
             &start.to_string(),
+            "-threads",
+            "1",
         ])
         .arg("-i")
         .arg(file);
@@ -647,13 +734,14 @@ fn trim_download(
     // One input contains every track, so seeking and duration apply to both audio and video.
     ffmpeg.args(["-map", "0", "-c", "copy"]);
     if !job.fast_trim {
+        ffmpeg.args(FFMPEG_OUTPUT_LIMITS.split_ascii_whitespace());
         if !job.is_audio_only {
-            let codec = if extension == "webm" {
-                "libvpx-vp9"
+            let (codec, lookahead) = if extension == "webm" {
+                ("libvpx-vp9", "-lag-in-frames")
             } else {
-                "libx264"
+                ("libx264", "-rc-lookahead")
             };
-            ffmpeg.args(["-c:V", codec]);
+            ffmpeg.args(["-c:V", codec, lookahead, VIDEO_LOOKAHEAD]);
         }
         let audio_codec = match extension {
             "mp3" => "libmp3lame",
@@ -662,7 +750,7 @@ fn trim_download(
             "wav" => "pcm_s16le",
             _ => "aac",
         };
-        ffmpeg.args(["-c:a", audio_codec, "-threads", "2"]);
+        ffmpeg.args(["-c:a", audio_codec]);
     }
     ffmpeg.arg(candidate.as_os_str());
     let _ = tx.try_send(Progress::Trimming);
@@ -956,11 +1044,20 @@ mod tests {
             }
         });
         let settings = Settings::default();
-        assert!(matches!(
-            analyze(&url, false, &settings, &Control::default()).unwrap(),
-            Analysis::Media(_)
-        ));
-        let (tx, _) = async_channel::bounded(32);
+        let Analysis::Media(media) = analyze(&url, false, &settings, &Control::default()).unwrap()
+        else {
+            panic!("expected a media item");
+        };
+        assert!(!media.title.is_empty());
+        let waiting = Job {
+            url: url.clone(),
+            title: url.clone(),
+            ..Job::default()
+        };
+        let queue_title = lookup_title(&waiting, &settings, &Control::default()).unwrap();
+        assert_eq!(queue_title, media.title);
+
+        let (tx, rx) = async_channel::unbounded();
         let title = "Mídia 100% – São João à Noël, Łódź, İğdır";
         for (
             video_format,
@@ -973,6 +1070,8 @@ mod tests {
         ) in [
             ("mp4", "", false, "mp4", "missing-format", None, false),
             ("mkv", "", false, "mkv", "", Some(16), false),
+            ("mov", "", false, "mov", "", None, false),
+            ("webm", "", false, "webm", "", None, false),
             ("mp4", "mp3", true, "mp3", "", None, false),
             ("mp4", "", false, "mp4", "", None, true),
         ] {
@@ -990,6 +1089,13 @@ mod tests {
                 ..Job::default()
             };
             let path = download(&job, &settings, &Control::default(), &tx).unwrap();
+            let mut received_title = None;
+            while let Ok(progress) = rx.try_recv() {
+                if let Progress::Title(title) = progress {
+                    received_title = Some(title);
+                }
+            }
+            assert_eq!(received_title.as_deref(), Some(media.title.as_str()));
             assert_eq!(
                 path.file_name().unwrap(),
                 format!("{title}.{extension}").as_str()

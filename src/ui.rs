@@ -471,8 +471,7 @@ impl MoonVault {
                                 false,
                                 cx,
                                 move |app, _, cx| {
-                                    app.queue.retain(|item| item.id != id);
-                                    app.save(cx);
+                                    app.remove_queue_item(id, cx);
                                 },
                             ))
                         })

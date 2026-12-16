@@ -151,6 +151,11 @@ impl Default for Job {
 }
 
 impl Job {
+    pub fn needs_title(&self) -> bool {
+        let title = self.title.trim();
+        title.is_empty() || title == self.url.trim()
+    }
+
     pub fn destination<'a>(&'a self, settings: &'a Settings) -> &'a Path {
         if !self.output_dir_override.as_os_str().is_empty() {
             &self.output_dir_override
