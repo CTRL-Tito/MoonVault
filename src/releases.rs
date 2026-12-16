@@ -7,6 +7,8 @@ const GITHUB_RELEASES: &str = "https://github.com/CTRL-Tito/MoonVault/releases";
 const LATEST_RELEASE: &str = "https://api.github.com/repos/CTRL-Tito/MoonVault/releases/latest";
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const WINDOWS_PACKAGES: &[&str] = &[
+    "MoonVault-Windows-x64-With-Tools.zip",
+    "MoonVault-Windows-x64-App-Only.zip",
     "MoonVault-windows-x64-com-ferramentas.zip",
     "MoonVault-windows-x64-sem-ferramentas.zip",
 ];
@@ -104,7 +106,7 @@ mod tests {
     #[test]
     fn only_offers_newer_stable_releases_with_a_windows_package() {
         let installed = Version::parse("3.9.0").unwrap();
-        let package = WINDOWS_PACKAGES[0];
+        let package = "MoonVault-Windows-x64-With-Tools.zip";
         let update = release("v3.10.0", package).update(&installed).unwrap();
         assert_eq!(update.version.to_string(), "3.10.0");
         assert_eq!(update.url, format!("{GITHUB_RELEASES}/tag/v3.10.0"));
@@ -117,10 +119,21 @@ mod tests {
         ] {
             assert!(release(tag, package).update(&installed).is_none(), "{tag}");
         }
-        assert!(
-            release("v3.10.0", "source.zip")
-                .update(&installed)
-                .is_none()
-        );
+        for asset in [
+            "MoonVault-Windows-x64-App-Only.zip",
+            "MoonVault-windows-x64-com-ferramentas.zip",
+            "MoonVault-windows-x64-sem-ferramentas.zip",
+        ] {
+            assert!(
+                release("v3.10.0", asset).update(&installed).is_some(),
+                "{asset}"
+            );
+        }
+        for asset in ["source.zip", "MoonVault-Linux-x64.AppImage"] {
+            assert!(
+                release("v3.10.0", asset).update(&installed).is_none(),
+                "{asset}"
+            );
+        }
     }
 }

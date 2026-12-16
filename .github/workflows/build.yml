@@ -58,7 +58,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force packages/standalone | Out-Null
           Copy-Item target/release/moonvault.exe,README.md,LICENSE,assets/GPUI-LICENSE-APACHE,assets/fonts/*-OFL.txt packages/standalone
-          Compress-Archive -Path packages/standalone/* -DestinationPath MoonVault-windows-x64-sem-ferramentas.zip
+          Compress-Archive -Path packages/standalone/* -DestinationPath MoonVault-Windows-x64-App-Only.zip
       - name: Preparar pacote com ferramentas
         shell: pwsh
         run: |
@@ -82,16 +82,16 @@ jobs:
           & "$tools/yt-dlp.exe" --version
           & "$tools/ffmpeg.exe" -version
           & "$tools/ffprobe.exe" -version
-          Compress-Archive -Path packages/bundled/* -DestinationPath MoonVault-windows-x64-com-ferramentas.zip
+          Compress-Archive -Path packages/bundled/* -DestinationPath MoonVault-Windows-x64-With-Tools.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: MoonVault-windows-x64-sem-ferramentas
-          path: MoonVault-windows-x64-sem-ferramentas.zip
+          name: MoonVault-Windows-x64-App-Only
+          path: MoonVault-Windows-x64-App-Only.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: MoonVault-windows-x64-com-ferramentas
-          path: MoonVault-windows-x64-com-ferramentas.zip
+          name: MoonVault-Windows-x64-With-Tools
+          path: MoonVault-Windows-x64-With-Tools.zip
           if-no-files-found: error
 
   build_linux:
@@ -118,7 +118,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential clang cmake pkg-config libfontconfig-dev libwayland-dev \
             libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-xfixes0-dev \
-            libx11-xcb-dev libvulkan1 desktop-file-utils patchelf squashfs-tools
+            libx11-xcb-dev libvulkan1 desktop-file-utils imagemagick patchelf squashfs-tools
       - run: cargo fmt --check
       - run: cargo test --locked --release
       - run: cargo build --locked --release
@@ -145,7 +145,7 @@ jobs:
           )
           chmod +x "$tools/linuxdeploy.AppImage" "$tools/appimagetool.AppImage"
 
-          install -m 644 logos/moonvault-icon.png "$tools/moonvault.png"
+          convert logos/moonvault-icon.png -resize 512x512 "PNG32:$tools/moonvault.png"
           cat > "$tools/moonvault.desktop" <<'DESKTOP'
           [Desktop Entry]
           Type=Application
@@ -165,7 +165,7 @@ jobs:
             --executable target/release/moonvault \
             --desktop-file "$tools/moonvault.desktop" --icon-file "$tools/moonvault.png"
 
-          output="$PWD/MoonVault-linux-x86_64.AppImage"
+          output="$PWD/MoonVault-Linux-x64.AppImage"
           "$tools/appimagetool.AppImage" --no-appstream --runtime-file "$tools/runtime-x86_64" "$appdir" "$output"
           chmod +x "$output"
           (
@@ -176,13 +176,17 @@ jobs:
           )
       - uses: actions/upload-artifact@v4
         with:
-          name: MoonVault-linux-x86_64
-          path: MoonVault-linux-x86_64.AppImage
+          name: MoonVault-Linux-x64
+          path: MoonVault-Linux-x64.AppImage
           if-no-files-found: error
 
   release:
+    name: Preparar release
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build_windows, build_linux]
+    concurrency:
+      group: moonvault-release-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: windows-latest
     permissions:
       contents: write
@@ -199,21 +203,21 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
           $artifacts = @(
-            'MoonVault-windows-x64-sem-ferramentas.zip'
-            'MoonVault-windows-x64-com-ferramentas.zip'
-            'MoonVault-linux-x86_64.AppImage'
+            'MoonVault-Windows-x64-App-Only.zip'
+            'MoonVault-Windows-x64-With-Tools.zip'
+            'MoonVault-Linux-x64.AppImage'
           )
           foreach ($artifact in $artifacts) {
             if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) {
               throw "Artefato ausente: $artifact"
             }
           }
-          $published = gh release view "$env:TAG" --repo "$env:GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>$null
+          $existingAssets = gh release view "$env:TAG" --repo "$env:GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>$null
           if ($LASTEXITCODE -eq 0) {
-            $missing = @($artifacts | Where-Object { $_ -cnotin $published })
+            $missing = @($artifacts | Where-Object { $_ -cnotin $existingAssets })
             if ($missing.Count -eq 0) { exit 0 }
-            gh release upload "$env:TAG" $missing --repo "$env:GITHUB_REPOSITORY"
+            gh release upload "$env:TAG" @missing --repo "$env:GITHUB_REPOSITORY"
           } else {
-            gh release create "$env:TAG" $artifacts --repo "$env:GITHUB_REPOSITORY" --verify-tag --generate-notes
+            gh release create "$env:TAG" @artifacts --repo "$env:GITHUB_REPOSITORY" --verify-tag --generate-notes --draft
           }
           exit $LASTEXITCODE

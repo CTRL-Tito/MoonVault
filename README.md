@@ -4,6 +4,11 @@
   <img src="logos/moonvault-logo.png" alt="MoonVault" width="280">
 </p>
 
+<p align="center">
+  <a href="https://github.com/CTRL-Tito/MoonVault/releases/latest/download/MoonVault-Windows-x64-With-Tools.zip"><img src="https://img.shields.io/badge/Baixar_para_Windows-7C3AED?style=for-the-badge" alt="Baixar MoonVault para Windows (64 bits, com ferramentas incluídas)"></a>
+  <a href="https://github.com/CTRL-Tito/MoonVault/releases/latest/download/MoonVault-Linux-x64.AppImage"><img src="https://img.shields.io/badge/Baixar_para_Linux-334155?style=for-the-badge" alt="Baixar MoonVault para Linux (AppImage de 64 bits)"></a>
+</p>
+
 **Português (Brasil)** · [English](https://github.com/CTRL-Tito/MoonVault/blob/main/README.en.md)
 
 Criei o MoonVault para uso pessoal, sem intenção de lucro, e decidi disponibilizá-lo publicamente no GitHub. É apenas mais uma interface gráfica para o yt-dlp, com o FFmpeg para mesclar faixas, converter formatos e fazer cortes. [CTRL-Tito](https://github.com/CTRL-Tito) · [yt-dlp](https://github.com/yt-dlp/yt-dlp) · [FFmpeg](https://ffmpeg.org/)
@@ -16,7 +21,7 @@ Os pacotes para Windows de 64 bits (x64) são portáteis. Na área **Assets** da
 
 ### Com ferramentas incluídas
 
-1. Baixe `MoonVault-windows-x64-com-ferramentas.zip`.
+1. Baixe `MoonVault-Windows-x64-With-Tools.zip`.
 2. Extraia todo o ZIP para uma pasta. Mantenha a pasta `bin` ao lado de `moonvault.exe`.
 3. Abra `moonvault.exe`.
 
@@ -24,7 +29,7 @@ O pacote inclui yt-dlp, FFmpeg, ffprobe e QuickJS. O QuickJS é o runtime JavaSc
 
 ### Sem ferramentas incluídas
 
-1. Baixe `MoonVault-windows-x64-sem-ferramentas.zip` e extraia todo o conteúdo.
+1. Baixe `MoonVault-Windows-x64-App-Only.zip` e extraia todo o conteúdo.
 2. Disponibilize yt-dlp, FFmpeg e ffprobe no `PATH` do Windows ou em uma pasta `bin` ao lado de `moonvault.exe`.
 3. Abra `moonvault.exe` e vá a **Configurações → Ferramentas → Verificar yt-dlp e FFmpeg**.
 
@@ -52,14 +57,14 @@ Para baixar do YouTube com este pacote, instale também um runtime JavaScript co
 
 ## Usar o AppImage no Linux
 
-Baixe `MoonVault-linux-x86_64.AppImage` na área **Assets**. O pacote usa as instalações de yt-dlp, FFmpeg e ffprobe disponíveis no seu `PATH`. Para o YouTube, instale também um runtime JavaScript compatível, como Deno. [Releases do MoonVault](https://github.com/CTRL-Tito/MoonVault/releases) · [Guia de JavaScript do yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/EJS)
+Baixe `MoonVault-Linux-x64.AppImage` na área **Assets**. O pacote usa as instalações de yt-dlp, FFmpeg e ffprobe disponíveis no seu `PATH`. Para o YouTube, instale também um runtime JavaScript compatível, como Deno. [Releases do MoonVault](https://github.com/CTRL-Tito/MoonVault/releases) · [Guia de JavaScript do yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/EJS)
 
 ```bash
-chmod +x MoonVault-linux-x86_64.AppImage
-./MoonVault-linux-x86_64.AppImage
+chmod +x MoonVault-Linux-x64.AppImage
+./MoonVault-Linux-x64.AppImage
 ```
 
-Em sistemas sem FUSE, execute com `./MoonVault-linux-x86_64.AppImage --appimage-extract-and-run`. [Execução de AppImages sem FUSE](https://docs.appimage.org/user-guide/troubleshooting/fuse.html)
+Em sistemas sem FUSE, execute com `./MoonVault-Linux-x64.AppImage --appimage-extract-and-run`. [Execução de AppImages sem FUSE](https://docs.appimage.org/user-guide/troubleshooting/fuse.html)
 
 ## Fazer um download
 
