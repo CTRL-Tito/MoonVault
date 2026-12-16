@@ -12,7 +12,7 @@ A primeira versão usava Electron pela facilidade de desenvolvimento. Depois, se
 
 ## Usar a versão pronta no Windows
 
-As versões prontas são portáteis e destinadas ao Windows de 64 bits (x64). Na área **Assets** da release, escolha um dos ZIPs abaixo. As duas versões já incluem o aplicativo compilado e dispensam Rust e Visual Studio. [Releases do MoonVault](https://github.com/CTRL-Tito/MoonVault/releases)
+Os pacotes para Windows de 64 bits (x64) são portáteis. Na área **Assets** da release, escolha um dos ZIPs abaixo. As duas versões já incluem o aplicativo compilado e dispensam Rust e Visual Studio. [Releases do MoonVault](https://github.com/CTRL-Tito/MoonVault/releases)
 
 ### Com ferramentas incluídas
 
@@ -49,6 +49,17 @@ MoonVault/
 ```
 
 Para baixar do YouTube com este pacote, instale também um runtime JavaScript compatível. O yt-dlp recomenda o Deno, que pode ser instalado com `winget install --id DenoLand.Deno -e`. O MoonVault também detecta versões compatíveis do Node.js e do QuickJS (`qjs.exe`). [Guia de JavaScript do yt-dlp para YouTube](https://github.com/yt-dlp/yt-dlp/wiki/EJS) · [Instalação do Deno](https://docs.deno.com/runtime/getting_started/installation/)
+
+## Usar o AppImage no Linux
+
+Baixe `MoonVault-linux-x86_64.AppImage` na área **Assets**. O pacote usa as instalações de yt-dlp, FFmpeg e ffprobe disponíveis no seu `PATH`. Para o YouTube, instale também um runtime JavaScript compatível, como Deno. [Releases do MoonVault](https://github.com/CTRL-Tito/MoonVault/releases) · [Guia de JavaScript do yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/EJS)
+
+```bash
+chmod +x MoonVault-linux-x86_64.AppImage
+./MoonVault-linux-x86_64.AppImage
+```
+
+Em sistemas sem FUSE, execute com `./MoonVault-linux-x86_64.AppImage --appimage-extract-and-run`. [Execução de AppImages sem FUSE](https://docs.appimage.org/user-guide/troubleshooting/fuse.html)
 
 ## Fazer um download
 

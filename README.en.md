@@ -12,7 +12,7 @@ The first version used Electron because it was easy to develop with. Later, foll
 
 ## Use a prebuilt release on Windows
 
-The prebuilt releases are portable and target 64-bit Windows (x64). In the release's **Assets** section, choose one of the ZIP files below. Both contain the compiled app and run without Rust or Visual Studio. [MoonVault Releases](https://github.com/CTRL-Tito/MoonVault/releases)
+The 64-bit Windows (x64) packages are portable. In the release's **Assets** section, choose one of the ZIP files below. Both contain the compiled app and run without Rust or Visual Studio. [MoonVault Releases](https://github.com/CTRL-Tito/MoonVault/releases)
 
 ### With bundled tools
 
@@ -26,7 +26,7 @@ The package includes yt-dlp, FFmpeg, ffprobe, and QuickJS. QuickJS is the JavaSc
 
 1. Download `MoonVault-windows-x64-sem-ferramentas.zip` and extract the entire archive.
 2. Make yt-dlp, FFmpeg, and ffprobe available on your Windows `PATH` or in a `bin` folder next to `moonvault.exe`.
-3. Open `moonvault.exe` and go to **Configurações → Ferramentas → Verificar yt-dlp e FFmpeg** (Settings → Tools → Check yt-dlp and FFmpeg).
+3. Open `moonvault.exe` and go to **Settings → Tools → Check yt-dlp and FFmpeg**.
 
 If these tools are already on your `PATH`, you can use your existing installations. To install them with WinGet, run the following in PowerShell.
 
@@ -50,15 +50,26 @@ MoonVault/
 
 To download from YouTube with this package, also install a compatible JavaScript runtime. yt-dlp recommends Deno, which you can install with `winget install --id DenoLand.Deno -e`. MoonVault also detects compatible versions of Node.js and QuickJS (`qjs.exe`). [yt-dlp's JavaScript setup guide for YouTube](https://github.com/yt-dlp/yt-dlp/wiki/EJS) · [Deno installation](https://docs.deno.com/runtime/getting_started/installation/)
 
+## Use the AppImage on Linux
+
+Download `MoonVault-linux-x86_64.AppImage` from the release's **Assets** section. The package uses yt-dlp, FFmpeg, and ffprobe from your `PATH`. For YouTube, also install a compatible JavaScript runtime such as Deno. [MoonVault Releases](https://github.com/CTRL-Tito/MoonVault/releases) · [yt-dlp's JavaScript setup guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS)
+
+```bash
+chmod +x MoonVault-linux-x86_64.AppImage
+./MoonVault-linux-x86_64.AppImage
+```
+
+On systems without FUSE, run `./MoonVault-linux-x86_64.AppImage --appimage-extract-and-run`. [Running AppImages without FUSE](https://docs.appimage.org/user-guide/troubleshooting/fuse.html)
+
 ## Download media
 
-1. In **Baixar** (Download), paste a link, choose **Vídeo** (Video) or **Áudio** (Audio), and pick an output format. Click **Ver qualidades** (View qualities) to see the formats offered by the site or **Ler playlist** (Read playlist) to select items.
-2. Under **Mais opções** (More options), you can choose a destination folder, set a file name, trim a time range, and include subtitles, chapters, a thumbnail, or a description where available.
-3. Click **Baixar** (Download) or **Adicionar à fila** (Add to queue). The **Fila** (Queue) tab shows the percentage complete and transfer speed. In **Histórico** (History), you can find a download, open the file when available, or repeat the task.
+1. In **Download**, paste a link, choose **Video** or **Audio**, and pick an output format. Click **View qualities** to see the formats offered by the site or **Read playlist**to select items.
+2. Under **More options**, you can choose a destination folder, set a file name, trim a time range, and include subtitles, chapters, a thumbnail, or a description where available.
+3. Click **Download** or **Add to queue**. The **Queue** tab shows the percentage complete and transfer speed. In **History**, you can find a download, open the file when available, or repeat the task.
 
 The app exports MP4, WebM, MKV, or MOV video and MP3, M4A, Opus, FLAC, or WAV audio. Clicking a completion or failure notification opens the history. You can turn notifications off in settings.
 
-In **Configurações** (Settings), you can also set the number of simultaneous downloads, check the tools, update the standalone yt-dlp executable, and choose themes such as Catppuccin Mocha, Rosé Pine Dawn, AMOLED, Nord, Everforest, and Tokyo Night.
+In **Settings**, you can also set the number of simultaneous downloads, check the tools, update the standalone yt-dlp executable, and choose themes such as Catppuccin Mocha, Rosé Pine Dawn, AMOLED, Nord, Everforest, and Tokyo Night.
 
 ## Build MoonVault on your PC
 
@@ -107,9 +118,9 @@ Cargo builds the application. To download media, install the tools by following 
 
 I do not collect or retain personal data or usage statistics. MoonVault sends no telemetry to me. I have no access to your activity in the app, the links you enter, your files, or the communications between your computer and the services the software accesses.
 
-Preferences, the queue, and download history, when enabled, are stored on your computer at `%APPDATA%\moonvault\native.json` on Windows. You can turn off history in settings and clear it in **Histórico** (History). If a `config.json` file from the Electron version is present, the app can import that data on its first run. Set the `MOONVAULT_DATA_DIR` environment variable to choose a different folder.
+Preferences, the queue, and download history, when enabled, are stored on your computer at `%APPDATA%\moonvault\native.json` on Windows. You can turn off history in settings and clear it in **History**. If a `config.json` file from the Electron version is present, the app can import that data on its first run. Set the `MOONVAULT_DATA_DIR` environment variable to choose a different folder.
 
-yt-dlp connects to websites to look up and download media, and the app fetches thumbnails from their hosts when available. If a site requires sign-in, you can select a `cookies.txt` file or a browser under **Configurações → Autenticação** (Settings → Authentication). yt-dlp reads the cookies to authenticate the request. External services handle these requests according to their own policies.
+yt-dlp connects to websites to look up and download media, and the app fetches thumbnails from their hosts when available. If a site requires sign-in, you can select a `cookies.txt` file or a browser under **Settings → Authentication**. yt-dlp reads the cookies to authenticate the request. External services handle these requests according to their own policies.
 
 On startup on Windows, MoonVault checks the public GitHub API for a newer release. The request contains no media links, download history, or authentication data.
 

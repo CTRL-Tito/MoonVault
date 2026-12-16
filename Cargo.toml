@@ -32,6 +32,10 @@ windows = { version = "0.61", features = ["Win32_Globalization", "Win32_System_L
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 
+[patch.crates-io]
+# GPUI 0.2.2 still pulls xattr 0.2.3, which uses a removed Linux libc alias.
+xattr = { path = "vendor/xattr" }
+
 [profile.release]
 lto = "thin"
 strip = "debuginfo"

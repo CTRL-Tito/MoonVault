@@ -1,4 +1,4 @@
-﻿name: MoonVault Windows
+name: MoonVault Windows e Linux
 
 on:
   push:
@@ -8,6 +8,7 @@ on:
       - 'src/**'
       - 'assets/**'
       - 'logos/**'
+      - 'vendor/**'
       - 'Cargo.*'
       - 'build.rs'
       - 'rust-toolchain*'
@@ -18,6 +19,7 @@ on:
       - 'src/**'
       - 'assets/**'
       - 'logos/**'
+      - 'vendor/**'
       - 'Cargo.*'
       - 'build.rs'
       - 'rust-toolchain*'
@@ -29,7 +31,7 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  build_windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -92,26 +94,125 @@ jobs:
           path: MoonVault-windows-x64-com-ferramentas.zip
           if-no-files-found: error
 
+  build_linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Conferir versão da tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "moonvault") | .version')
+          if [[ "$TAG" != "v$version" ]]; then
+            echo "::error::A tag $TAG deve corresponder à versão v$version do Cargo.toml."
+            exit 1
+          fi
+      - name: Instalar dependências do GPUI e do AppImage
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake pkg-config libfontconfig-dev libwayland-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-xfixes0-dev \
+            libx11-xcb-dev libvulkan1 desktop-file-utils patchelf squashfs-tools
+      - run: cargo fmt --check
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release
+      - name: Empacotar e verificar o AppImage
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          ARCH: x86_64
+        run: |
+          tools="$RUNNER_TEMP/moonvault-appimage"
+          appdir="$tools/MoonVault.AppDir"
+          mkdir -p "$tools" "$appdir/usr/share/doc/moonvault"
+
+          curl --retry 3 -fsSL 'https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage' -o "$tools/linuxdeploy.AppImage"
+          curl --retry 3 -fsSL 'https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage' -o "$tools/appimagetool.AppImage"
+          curl --retry 3 -fsSL 'https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64' -o "$tools/runtime-x86_64"
+          (
+            cd "$tools"
+            sha256sum --check <<'CHECKSUMS'
+          c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  linuxdeploy.AppImage
+          ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool.AppImage
+          2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime-x86_64
+          CHECKSUMS
+          )
+          chmod +x "$tools/linuxdeploy.AppImage" "$tools/appimagetool.AppImage"
+
+          install -m 644 logos/moonvault-icon.png "$tools/moonvault.png"
+          cat > "$tools/moonvault.desktop" <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=MoonVault
+          Exec=moonvault
+          Icon=moonvault
+          Terminal=false
+          Categories=AudioVideo;
+          DESKTOP
+          desktop-file-validate "$tools/moonvault.desktop"
+          install -m 644 README.md README.en.md LICENSE assets/GPUI-LICENSE-APACHE \
+            assets/fonts/*-OFL.txt "$appdir/usr/share/doc/moonvault"
+          install -m 644 vendor/xattr/LICENSE-MIT "$appdir/usr/share/doc/moonvault/xattr-LICENSE-MIT"
+          install -m 644 vendor/xattr/LICENSE-APACHE "$appdir/usr/share/doc/moonvault/xattr-LICENSE-APACHE"
+
+          "$tools/linuxdeploy.AppImage" --appdir "$appdir" \
+            --executable target/release/moonvault \
+            --desktop-file "$tools/moonvault.desktop" --icon-file "$tools/moonvault.png"
+
+          output="$PWD/MoonVault-linux-x86_64.AppImage"
+          "$tools/appimagetool.AppImage" --no-appstream --runtime-file "$tools/runtime-x86_64" "$appdir" "$output"
+          chmod +x "$output"
+          (
+            cd "$tools"
+            "$output" --appimage-extract >/dev/null
+            test -x squashfs-root/AppRun
+            test -x squashfs-root/usr/bin/moonvault
+          )
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MoonVault-linux-x86_64
+          path: MoonVault-linux-x86_64.AppImage
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build_windows, build_linux]
     runs-on: windows-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: MoonVault-windows-x64-*
+          pattern: MoonVault-*
           merge-multiple: true
       - shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          $artifacts = @('MoonVault-windows-x64-sem-ferramentas.zip', 'MoonVault-windows-x64-com-ferramentas.zip')
-          gh release view "$env:TAG" --repo "$env:GITHUB_REPOSITORY" *> $null
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $artifacts = @(
+            'MoonVault-windows-x64-sem-ferramentas.zip'
+            'MoonVault-windows-x64-com-ferramentas.zip'
+            'MoonVault-linux-x86_64.AppImage'
+          )
+          foreach ($artifact in $artifacts) {
+            if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) {
+              throw "Artefato ausente: $artifact"
+            }
+          }
+          $published = gh release view "$env:TAG" --repo "$env:GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload "$env:TAG" $artifacts --repo "$env:GITHUB_REPOSITORY"
+            $missing = @($artifacts | Where-Object { $_ -cnotin $published })
+            if ($missing.Count -eq 0) { exit 0 }
+            gh release upload "$env:TAG" $missing --repo "$env:GITHUB_REPOSITORY"
           } else {
             gh release create "$env:TAG" $artifacts --repo "$env:GITHUB_REPOSITORY" --verify-tag --generate-notes
           }
