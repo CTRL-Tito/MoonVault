@@ -15,6 +15,8 @@ Criei o MoonVault para uso pessoal, sem intenção de lucro, e decidi disponibil
 
 A primeira versão usava Electron pela facilidade de desenvolvimento. Depois, seguindo a tendência de criar aplicativos desktop em Rust, decidi reescrever o MoonVault em Rust com GPUI. [GPUI](https://gpui.rs/)
 
+![Tela de downloads do MoonVault](assets/screenshots/moonvault_download_main.png)
+
 ## Usar a versão pronta no Windows
 
 Os pacotes para Windows de 64 bits (x64) são portáteis. Na área **Assets** da release, escolha um dos ZIPs abaixo. As duas versões já incluem o aplicativo compilado e dispensam Rust e Visual Studio. [Releases do MoonVault](https://github.com/CTRL-Tito/MoonVault/releases)
@@ -30,8 +32,10 @@ O pacote inclui yt-dlp, FFmpeg, ffprobe e QuickJS. O QuickJS é o runtime JavaSc
 ### Sem ferramentas incluídas
 
 1. Baixe `MoonVault-Windows-x64-App-Only.zip` e extraia todo o conteúdo.
-2. Disponibilize yt-dlp, FFmpeg e ffprobe no `PATH` do Windows ou em uma pasta `bin` ao lado de `moonvault.exe`.
-3. Abra `moonvault.exe` e vá a **Configurações → Ferramentas → Verificar yt-dlp e FFmpeg**.
+2. Abra `moonvault.exe`. Se faltarem ferramentas, escolha **Baixar e instalar** para adicioná-las à pasta `bin` ao lado do app. Use uma pasta onde você tenha permissão de escrita.
+3. Se fechar o aviso, abra-o novamente em **Configurações → Ferramentas → Instalar ferramentas ausentes**.
+
+O instalador usa o GitHub para baixar yt-dlp e Deno, e o Gyan para baixar FFmpeg e ffprobe. Ele instala o que estiver faltando e aproveita o Deno, Node.js ou QuickJS que você já tiver instalado. Você também pode instalar as ferramentas manualmente.
 
 Se você já tem essas ferramentas no `PATH`, pode usar as instalações existentes. Para instalá-las pelo WinGet, execute no PowerShell.
 
@@ -117,6 +121,8 @@ Se a compilação indicar que `fxc.exe` não foi encontrado, confirme a instala�
 
 O Cargo compila o aplicativo. Para fazer downloads, instale as ferramentas seguindo a seção [Sem ferramentas incluídas](#sem-ferramentas-incluídas). Você pode deixá-las no `PATH`, em `target\release\bin` ao lado do executável ou na pasta `bin` da raiz do projeto ao iniciar o aplicativo a partir dela.
 
+As tags de release usam `vDD.MM.AAAA` (dia, mês e ano). No `Cargo.toml`, escreva dia e mês sem zero à esquerda porque o Cargo exige SemVer. Por exemplo, `1.2.2027` corresponde à tag `v01.02.2027`. Ao mudar a versão do pacote, rode `cargo update --workspace` para atualizar o lockfile antes de criar a tag.
+
 </details>
 
 ## Política de privacidade
@@ -128,6 +134,8 @@ As preferências, a fila e o histórico, quando habilitado, são armazenados no 
 O yt-dlp se conecta aos sites para consultar e baixar mídia, e o aplicativo busca miniaturas nos servidores de origem quando disponíveis. Se um site exigir login, você pode escolher um arquivo `cookies.txt` ou um navegador em **Configurações → Autenticação**. O yt-dlp lê os cookies para autenticar a requisição. Os serviços externos tratam essas requisições de acordo com as próprias políticas.
 
 Ao abrir no Windows, o MoonVault consulta a API pública do GitHub para verificar se há uma versão mais recente disponível. A consulta não inclui links de mídia, histórico nem dados de autenticação.
+
+Se você autorizar a instalação das ferramentas, o MoonVault se conecta ao GitHub e ao Gyan para baixar os pacotes e suas somas de verificação.
 
 ## Responsabilidade pelo conteúdo baixado
 

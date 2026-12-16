@@ -3230,7 +3230,7 @@ dependencies = [
 
 [[package]]
 name = "moonvault"
-version = "3.1.0"
+version = "16.12.2026"
 dependencies = [
  "async-channel 2.5.0",
  "command-group",
@@ -3245,6 +3245,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "shlex 1.3.0",
  "tempfile",
  "time",

@@ -1,6 +1,6 @@
 [package]
 name = "moonvault"
-version = "3.1.0"
+version = "16.12.2026"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/CTRL-Tito/MoonVault"
@@ -27,6 +27,7 @@ reqwest = { package = "zed-reqwest", version = "=0.12.15-zed", default-features 
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
+sha2 = "0.10"
 windows = { version = "0.61", features = ["Win32_Globalization", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.build-dependencies]

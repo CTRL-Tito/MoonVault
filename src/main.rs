@@ -10,6 +10,7 @@ mod notifications;
 mod releases;
 mod store;
 mod theme;
+mod tool_setup;
 mod ui;
 mod worker;
 

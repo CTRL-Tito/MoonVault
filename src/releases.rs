@@ -1,5 +1,8 @@
+use std::{cmp::Ordering, fmt};
+
 use semver::Version;
 use serde::Deserialize;
+use time::{Date, Month};
 
 use crate::network;
 
@@ -14,13 +17,70 @@ const WINDOWS_PACKAGES: &[&str] = &[
 ];
 
 pub struct Update {
-    pub version: Version,
+    pub version: ReleaseVersion,
     pub url: String,
+}
+
+pub enum ReleaseVersion {
+    Legacy(Version),
+    Calendar(Date),
+}
+
+impl ReleaseVersion {
+    fn parse(value: &str) -> Option<Self> {
+        let value = value.strip_prefix('v').unwrap_or(value);
+        if let Some((day, rest)) = value.split_once('.')
+            && let Some((month, year)) = rest.split_once('.')
+            && year.len() == 4
+            && let Ok(year) = year.parse::<i32>()
+            && year >= 2000
+        {
+            return Date::from_calendar_date(
+                year,
+                Month::try_from(month.parse::<u8>().ok()?).ok()?,
+                day.parse().ok()?,
+            )
+            .ok()
+            .map(Self::Calendar);
+        }
+        let legacy = Version::parse(value).ok()?;
+        legacy.pre.is_empty().then_some(Self::Legacy(legacy))
+    }
+
+    fn is_newer_than(&self, installed: &Self) -> bool {
+        match (self, installed) {
+            (Self::Calendar(new), Self::Calendar(old)) => new > old,
+            (Self::Legacy(new), Self::Legacy(old)) => new.cmp_precedence(old) == Ordering::Greater,
+            (Self::Calendar(_), Self::Legacy(_)) => true,
+            (Self::Legacy(_), Self::Calendar(_)) => false,
+        }
+    }
+}
+
+impl fmt::Display for ReleaseVersion {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Legacy(version) => version.fmt(formatter),
+            Self::Calendar(date) => write!(
+                formatter,
+                "{:02}.{:02}.{:04}",
+                date.day(),
+                u8::from(date.month()),
+                date.year()
+            ),
+        }
+    }
+}
+
+pub fn installed_version() -> ReleaseVersion {
+    ReleaseVersion::parse(env!("CARGO_PKG_VERSION")).expect("valid MoonVault version")
 }
 
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
+    #[serde(default)]
+    prerelease: bool,
     assets: Vec<Asset>,
 }
 
@@ -31,11 +91,10 @@ struct Asset {
 }
 
 impl Release {
-    fn update(self, installed: &Version) -> Option<Update> {
-        let version =
-            Version::parse(self.tag_name.strip_prefix('v').unwrap_or(&self.tag_name)).ok()?;
-        if !version.pre.is_empty()
-            || !version.cmp_precedence(installed).is_gt()
+    fn update(self, installed: &ReleaseVersion) -> Option<Update> {
+        let version = ReleaseVersion::parse(&self.tag_name)?;
+        if self.prerelease
+            || !version.is_newer_than(installed)
             || !self.assets.iter().any(|asset| {
                 asset.state == "uploaded" && WINDOWS_PACKAGES.contains(&asset.name.as_str())
             })
@@ -86,7 +145,7 @@ async fn fetch() -> Option<Update> {
         data.extend_from_slice(&chunk);
     }
     let release: Release = serde_json::from_slice(&data).ok()?;
-    release.update(&Version::parse(env!("CARGO_PKG_VERSION")).ok()?)
+    release.update(&installed_version())
 }
 
 #[cfg(test)]
@@ -96,6 +155,7 @@ mod tests {
     fn release(tag: &str, asset: &str) -> Release {
         Release {
             tag_name: tag.into(),
+            prerelease: false,
             assets: vec![Asset {
                 name: asset.into(),
                 state: "uploaded".into(),
@@ -105,7 +165,7 @@ mod tests {
 
     #[test]
     fn only_offers_newer_stable_releases_with_a_windows_package() {
-        let installed = Version::parse("3.9.0").unwrap();
+        let installed = ReleaseVersion::parse("3.9.0").unwrap();
         let package = "MoonVault-Windows-x64-With-Tools.zip";
         let update = release("v3.10.0", package).update(&installed).unwrap();
         assert_eq!(update.version.to_string(), "3.10.0");
@@ -135,5 +195,25 @@ mod tests {
                 "{asset}"
             );
         }
+    }
+
+    #[test]
+    fn compares_calendar_releases_in_chronological_order() {
+        let package = "MoonVault-Windows-x64-With-Tools.zip";
+        let installed = ReleaseVersion::parse("31.12.2026").unwrap();
+        let update = release("v01.01.2027", package).update(&installed).unwrap();
+        assert_eq!(update.version.to_string(), "01.01.2027");
+        assert_eq!(
+            ReleaseVersion::parse("1.1.2027").unwrap().to_string(),
+            "01.01.2027"
+        );
+        for tag in ["v30.12.2026", "v31.12.2026", "v31.02.2027", "v3.10.0"] {
+            assert!(release(tag, package).update(&installed).is_none(), "{tag}");
+        }
+        let legacy = ReleaseVersion::parse("3.10.0").unwrap();
+        assert!(release("v01.01.2027", package).update(&legacy).is_some());
+        let mut prerelease = release("v01.01.2027", package);
+        prerelease.prerelease = true;
+        assert!(prerelease.update(&installed).is_none());
     }
 }

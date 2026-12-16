@@ -15,6 +15,7 @@ use crate::{
     language::{Language, LanguageSetting, Text, message},
     releases,
     store::{ActiveDownloadClose, History, Job, Settings, State, Store},
+    tool_setup::{self, MissingTools},
     worker::{self, Analysis, Control, Entry, Media, Progress},
 };
 
@@ -113,6 +114,7 @@ pub struct MoonVault {
     pub pending_tool: Option<Control>,
     pending_title: Option<(usize, Control)>,
     pub available_update: Option<releases::Update>,
+    pub missing_tools: Option<MissingTools>,
     pub close_confirmation: Option<bool>,
     pub dialog_buttons: [FocusHandle; 3],
     analysis_url: String,
@@ -237,6 +239,7 @@ impl MoonVault {
             pending_tool: None,
             pending_title: None,
             available_update: None,
+            missing_tools: None,
             close_confirmation: None,
             dialog_buttons: std::array::from_fn(|_| cx.focus_handle()),
             analysis_url: String::new(),
@@ -248,13 +251,14 @@ impl MoonVault {
             notifications,
         };
         app.refresh_disk(cx);
+        app.offer_tool_setup(window, cx, false);
         let window_handle = window.window_handle();
         cx.spawn(async move |weak, cx| {
             if let Some(update) = releases::check().await {
                 let _ = window_handle.update(cx, |_, window, cx| {
                     let _ = weak.update(cx, |app, cx| {
                         app.available_update = Some(update);
-                        if app.close_confirmation.is_none() {
+                        if app.close_confirmation.is_none() && app.missing_tools.is_none() {
                             window.focus(&app.dialog_buttons[0]);
                         }
                         cx.notify();
@@ -938,10 +942,10 @@ impl MoonVault {
     }
 
     pub fn dismiss_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirmation.take().is_none() {
+        if self.close_confirmation.take().is_none() && self.missing_tools.take().is_none() {
             self.available_update = None;
         }
-        if self.available_update.is_some() {
+        if self.missing_tools.is_some() || self.available_update.is_some() {
             window.focus(&self.dialog_buttons[0]);
         } else {
             match self.page {
@@ -980,6 +984,107 @@ impl MoonVault {
         {
             control.cancel();
         }
+    }
+
+    pub fn offer_tool_setup(&mut self, window: &mut Window, cx: &mut Context<Self>, manual: bool) {
+        if !tool_setup::SUPPORTED || self.pending_tool.is_some() {
+            return;
+        }
+        let window_handle = window.window_handle();
+        let detection = cx
+            .background_executor()
+            .spawn(async { MissingTools::detect() });
+        cx.spawn(async move |weak, cx| {
+            let missing = detection.await;
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = weak.update(cx, |app, cx| {
+                    if app.pending_tool.is_some() {
+                        return;
+                    }
+                    if let Some(missing) = missing {
+                        app.missing_tools = Some(missing);
+                        if app.close_confirmation.is_none() {
+                            window.focus(&app.dialog_buttons[0]);
+                        }
+                    } else if manual {
+                        app.tool_label = Text::new(
+                            "As ferramentas já estão disponíveis.",
+                            "The tools are already available.",
+                        );
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub fn install_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.missing_tools.is_none() || self.pending_tool.is_some() {
+            return;
+        }
+        self.dismiss_dialog(window, cx);
+        let control = Control::default();
+        self.pending_tool = Some(control.clone());
+        self.tool_label = Text::new(
+            "Baixando e instalando ferramentas…",
+            "Downloading and installing tools…",
+        );
+        self.result(self.tool_label.clone(), false);
+        let (send, receive) = async_channel::bounded(1);
+        let started = thread::Builder::new()
+            .name("moonvault-tool-setup".into())
+            .spawn(move || {
+                let result = tool_setup::install(&control).map_err(|error| error.to_string());
+                let _ = send.send_blocking(result);
+            });
+        if let Err(error) = started {
+            self.pending_tool = None;
+            self.tool_label = message!(
+                "Não foi possível iniciar a instalação: {error}",
+                "Could not start tool installation: {error}"
+            );
+            self.result(self.tool_label.clone(), true);
+            cx.notify();
+            return;
+        }
+        cx.spawn(async move |weak, cx| {
+            let result = receive.recv().await;
+            let _ = weak.update(cx, |app, cx| {
+                app.pending_tool = None;
+                let (notice, failed) = match result {
+                    Ok(Ok(())) => (Text::new(
+                        "Ferramentas instaladas. Você já pode iniciar um download.",
+                        "Tools installed. You can now start a download.",
+                    ), false),
+                    Ok(Err(error)) => {
+                        let details = message!(
+                            "Falha na instalação das ferramentas: {error}",
+                            "Tool installation failed: {error}"
+                        );
+                        app.add_log(details.clone());
+                        app.tool_label = details;
+                        let notice = Text::new(
+                            "A instalação falhou. Use uma pasta gravável e tente novamente em Configurações → Ferramentas.",
+                            "Installation failed. Use a writable folder and try again in Settings → Tools.",
+                        );
+                        app.result(notice, true);
+                        cx.notify();
+                        return;
+                    }
+                    Err(_) => (Text::new(
+                        "A instalação das ferramentas foi interrompida.",
+                        "Tool installation was interrupted.",
+                    ), true),
+                };
+                app.tool_label = notice.clone();
+                app.result(notice, failed);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     pub fn check_tools(&mut self, update: bool, cx: &mut Context<Self>) {

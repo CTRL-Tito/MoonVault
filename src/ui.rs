@@ -1011,7 +1011,20 @@ impl MoonVault {
                                     false,
                                     cx,
                                     |app, _, cx| app.check_tools(true, cx),
-                                )),
+                                ))
+                                .when(crate::tool_setup::SUPPORTED, |buttons| {
+                                    buttons.child(action(
+                                        "setup-tools",
+                                        lang.text(
+                                            "Instalar ferramentas ausentes",
+                                            "Install missing tools",
+                                        ),
+                                        t,
+                                        false,
+                                        cx,
+                                        |app, window, cx| app.offer_tool_setup(window, cx, true),
+                                    ))
+                                }),
                         )
                     })
                     .child(action(
@@ -1039,7 +1052,7 @@ impl MoonVault {
                                 format!(
                                     "{} {}",
                                     lang.text("Versão", "Version"),
-                                    env!("CARGO_PKG_VERSION")
+                                    crate::releases::installed_version()
                                 ),
                                 t,
                             ))),

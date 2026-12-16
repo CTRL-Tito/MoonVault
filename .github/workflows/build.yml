@@ -46,8 +46,13 @@ jobs:
         run: |
           $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           $version = ($metadata.packages | Where-Object name -eq moonvault).version
-          if ($env:TAG -cne "v$version") {
-            throw "A tag $env:TAG deve corresponder à versão v$version do Cargo.toml."
+          if ($version -cnotmatch '^(\d{1,2})\.(\d{1,2})\.([2-9]\d{3})$') {
+            throw "Use dia.mês.ano na versão do Cargo.toml."
+          }
+          $date = [DateTime]::new([int]$Matches[3], [int]$Matches[2], [int]$Matches[1])
+          $expected = 'v' + $date.ToString('dd.MM.yyyy', [Globalization.CultureInfo]::InvariantCulture)
+          if ($env:TAG -cne $expected) {
+            throw "A tag $env:TAG deve corresponder a $expected conforme a versão do Cargo.toml."
           }
       - run: cargo fmt --check
       - run: cargo test --locked
@@ -108,8 +113,13 @@ jobs:
         run: |
           version=$(cargo metadata --locked --no-deps --format-version 1 |
             jq -er '.packages[] | select(.name == "moonvault") | .version')
-          if [[ "$TAG" != "v$version" ]]; then
-            echo "::error::A tag $TAG deve corresponder à versão v$version do Cargo.toml."
+          if [[ ! "$version" =~ ^([0-9]{1,2})\.([0-9]{1,2})\.([2-9][0-9]{3})$ ]]; then
+            echo "::error::Use dia.mês.ano na versão do Cargo.toml."
+            exit 1
+          fi
+          expected=$(date -u -d "${BASH_REMATCH[3]}-${BASH_REMATCH[2]}-${BASH_REMATCH[1]}" +v%d.%m.%Y)
+          if [[ "$TAG" != "$expected" ]]; then
+            echo "::error::A tag $TAG deve corresponder a $expected conforme a versão do Cargo.toml."
             exit 1
           fi
       - name: Instalar dependências do GPUI e do AppImage

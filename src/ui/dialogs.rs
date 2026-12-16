@@ -63,6 +63,48 @@ impl MoonVault {
                         ),
                     3,
                 )
+        } else if let Some(missing) = self.missing_tools {
+            (
+                "download",
+                lang.text("Ferramentas necessárias", "Tools required"),
+                format!(
+                    "{}\n{}",
+                    missing.names(),
+                    lang.text(
+                        "O MoonVault pode baixar essas ferramentas e instalá-las na pasta bin ao lado do aplicativo.",
+                        "MoonVault can download these tools and install them in the bin folder next to the app.",
+                    ),
+                ),
+                None,
+                wrap()
+                    .justify_end()
+                    .child(
+                        action(
+                            "dismiss-tool-setup",
+                            lang.text("Fechar", "Close"),
+                            t,
+                            false,
+                            cx,
+                            MoonVault::dismiss_dialog,
+                        )
+                        .track_focus(&self.dialog_buttons[0]),
+                    )
+                    .child(
+                        action(
+                            "install-tools",
+                            lang.text("Baixar e instalar", "Download and install"),
+                            t,
+                            true,
+                            cx,
+                            |_app, _window, _cx| {
+                                #[cfg(all(windows, target_arch = "x86_64"))]
+                                _app.install_tools(_window, _cx);
+                            },
+                        )
+                        .track_focus(&self.dialog_buttons[1]),
+                    ),
+                2,
+            )
         } else {
             let update = self.available_update.as_ref()?;
             (
@@ -72,7 +114,7 @@ impl MoonVault {
                         "MoonVault {} · {} {}\n{}",
                         update.version,
                         lang.text("Instalado", "Installed"),
-                        env!("CARGO_PKG_VERSION"),
+                        crate::releases::installed_version(),
                         lang.text(
                             "Abra a página da versão no GitHub para escolher e baixar o pacote do Windows.",
                             "Open the GitHub release page to choose and download your Windows package.",
