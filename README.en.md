@@ -1,0 +1,124 @@
+# MoonVault
+
+<p align="center">
+  <img src="logos/moonvault-logo.png" alt="MoonVault" width="280">
+</p>
+
+[Português (Brasil)](README.md) · **English**
+
+I built MoonVault for personal use, with no intention of making a profit, and decided to share it publicly on GitHub. It's just another graphical interface for yt-dlp, with FFmpeg handling track merging, format conversion, and trimming. [CTRL-Tito](https://github.com/CTRL-Tito) · [yt-dlp](https://github.com/yt-dlp/yt-dlp) · [FFmpeg](https://ffmpeg.org/)
+
+The first version used Electron because it was easy to develop with. Later, following the trend of building desktop apps in Rust, I decided to rewrite MoonVault in Rust with GPUI. [GPUI](https://gpui.rs/)
+
+## Use a prebuilt release on Windows
+
+The prebuilt releases are portable and target 64-bit Windows (x64). In the release's **Assets** section, choose one of the ZIP files below. Both contain the compiled app and run without Rust or Visual Studio. [MoonVault Releases](https://github.com/CTRL-Tito/MoonVault/releases)
+
+### With bundled tools
+
+1. Download `MoonVault-windows-x64-com-ferramentas.zip`.
+2. Extract the entire ZIP to a folder. Keep the `bin` folder next to `moonvault.exe`.
+3. Open `moonvault.exe`.
+
+The package includes yt-dlp, FFmpeg, ffprobe, and QuickJS. QuickJS is the JavaScript runtime used by yt-dlp for YouTube. MoonVault finds these tools in the `bin` folder without a `PATH` change.
+
+### Without bundled tools
+
+1. Download `MoonVault-windows-x64-sem-ferramentas.zip` and extract the entire archive.
+2. Make yt-dlp, FFmpeg, and ffprobe available on your Windows `PATH` or in a `bin` folder next to `moonvault.exe`.
+3. Open `moonvault.exe` and go to **Configurações → Ferramentas → Verificar yt-dlp e FFmpeg** (Settings → Tools → Check yt-dlp and FFmpeg).
+
+If these tools are already on your `PATH`, you can use your existing installations. To install them with WinGet, run the following in PowerShell.
+
+```powershell
+winget install --id yt-dlp.yt-dlp -e
+winget install --id Gyan.FFmpeg -e
+```
+
+Then open a new PowerShell window and check the installations with `yt-dlp --version`, `ffmpeg -version`, and `ffprobe -version`.
+
+To keep the tools alongside the app, download `yt-dlp.exe` and extract `ffmpeg.exe` and `ffprobe.exe` from the FFmpeg ZIP's `bin` folder. Place the three executables in the layout below. [Official yt-dlp executable](https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe) · [FFmpeg builds for Windows](https://www.gyan.dev/ffmpeg/builds/)
+
+```text
+MoonVault/
+├── moonvault.exe
+└── bin/
+    ├── yt-dlp.exe
+    ├── ffmpeg.exe
+    └── ffprobe.exe
+```
+
+To download from YouTube with this package, also install a compatible JavaScript runtime. yt-dlp recommends Deno, which you can install with `winget install --id DenoLand.Deno -e`. MoonVault also detects compatible versions of Node.js and QuickJS (`qjs.exe`). [yt-dlp's JavaScript setup guide for YouTube](https://github.com/yt-dlp/yt-dlp/wiki/EJS) · [Deno installation](https://docs.deno.com/runtime/getting_started/installation/)
+
+## Download media
+
+1. In **Baixar** (Download), paste a link, choose **Vídeo** (Video) or **Áudio** (Audio), and pick an output format. Click **Ver qualidades** (View qualities) to see the formats offered by the site or **Ler playlist** (Read playlist) to select items.
+2. Under **Mais opções** (More options), you can choose a destination folder, set a file name, trim a time range, and include subtitles, chapters, a thumbnail, or a description where available.
+3. Click **Baixar** (Download) or **Adicionar à fila** (Add to queue). The **Fila** (Queue) tab shows the percentage complete and transfer speed. In **Histórico** (History), you can find a download, open the file when available, or repeat the task.
+
+The app exports MP4, WebM, MKV, or MOV video and MP3, M4A, Opus, FLAC, or WAV audio. Clicking a completion or failure notification opens the history. You can turn notifications off in settings.
+
+In **Configurações** (Settings), you can also set the number of simultaneous downloads, check the tools, update the standalone yt-dlp executable, and choose themes such as Catppuccin Mocha, Rosé Pine Dawn, AMOLED, Nord, Everforest, and Tokyo Night.
+
+## Build MoonVault on your PC
+
+<details>
+<summary>View prerequisites and commands for Windows x64</summary>
+
+### 1. Install the prerequisites
+
+- **Visual Studio Build Tools**. In Visual Studio Installer, select **Desktop development with C++**. Make sure the MSVC x64/x86 build tools and Windows 11 SDK 10.0.26100 are selected. GPUI uses `fxc.exe` from that SDK to compile shaders. [Visual Studio downloads](https://visualstudio.microsoft.com/downloads/) · [Build Tools components](https://learn.microsoft.com/en-us/visualstudio/install/workload-component-id-vs-build-tools)
+- **Git for Windows** and **Rustup**, which installs Rust and Cargo. Use the official installers or run the commands below in PowerShell. [Git for Windows](https://git-scm.com/install/windows) · [Rustup](https://rustup.rs/)
+
+```powershell
+winget install --id Git.Git -e
+winget install --id Rustlang.Rustup -e
+```
+
+Open a new PowerShell window and install the stable Rust toolchain for Windows x64 with MSVC. [Rustup on Windows](https://rust-lang.github.io/rustup/installation/windows.html)
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-msvc
+```
+
+### 2. Get the source and build
+
+```powershell
+git clone https://github.com/CTRL-Tito/MoonVault.git
+Set-Location MoonVault
+cargo +stable-x86_64-pc-windows-msvc build --locked --release
+```
+
+Cargo fetches the Rust dependencies on the first build and produces `target\release\moonvault.exe`. To build and open the app in one step, run this command from the project root.
+
+```powershell
+cargo +stable-x86_64-pc-windows-msvc run --locked --release
+```
+
+If the build reports that it cannot find `fxc.exe`, check that the SDK is installed. If the SDK is in a different directory, set `GPUI_FXC_PATH` to the full path of `fxc.exe` before retrying the build.
+
+### 3. Set up the download tools
+
+Cargo builds the application. To download media, install the tools by following [Without bundled tools](#without-bundled-tools). You can put them on your `PATH`, in `target\release\bin` next to the executable, or in a `bin` folder at the project root when launching the app from there.
+
+</details>
+
+## Privacy policy
+
+I do not collect or retain personal data or usage statistics. MoonVault sends no telemetry to me. I have no access to your activity in the app, the links you enter, your files, or the communications between your computer and the services the software accesses.
+
+Preferences, the queue, and download history, when enabled, are stored on your computer at `%APPDATA%\moonvault\native.json` on Windows. You can turn off history in settings and clear it in **Histórico** (History). If a `config.json` file from the Electron version is present, the app can import that data on its first run. Set the `MOONVAULT_DATA_DIR` environment variable to choose a different folder.
+
+yt-dlp connects to websites to look up and download media, and the app fetches thumbnails from their hosts when available. If a site requires sign-in, you can select a `cookies.txt` file or a browser under **Configurações → Autenticação** (Settings → Authentication). yt-dlp reads the cookies to authenticate the request. External services handle these requests according to their own policies.
+
+## Responsibility for downloaded content
+
+I take no responsibility for the content individual users choose to download. I have no access to downloaded files and no way to block downloads. MoonVault users are responsible for obtaining any necessary permissions and complying with copyright rules, the services' terms, and applicable law.
+
+## Request themes and improvements
+
+To request a theme, suggest an improvement, or report a problem, open a GitHub issue. For themes, include the palette name or a visual reference. For problems, include your MoonVault version and the steps to reproduce the issue. [MoonVault Issues](https://github.com/CTRL-Tito/MoonVault/issues)
+
+## License
+
+MoonVault is distributed under the MIT license. The Instrument Sans and Fira Code fonts use the SIL Open Font License. The text input was adapted from a GPUI example under Apache 2.0. [MIT](LICENSE) · [Instrument Sans](assets/fonts/InstrumentSans-OFL.txt) · [Fira Code](assets/fonts/FiraCode-OFL.txt) · [Apache 2.0](assets/GPUI-LICENSE-APACHE)
